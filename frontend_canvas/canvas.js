@@ -1,3 +1,19 @@
+import {
+  kinds,
+  defaults,
+  parent,
+  children,
+  ancestors,
+  root,
+  subtree,
+  checkEdge,
+  checkScan,
+  validate,
+  plan,
+  input,
+  read,
+  fork,
+} from "./flow.js";
 import icons from "./icons.js";
 const $ = (id) => document.getElementById(id),
   I = (k) => icons[k] || "",
@@ -8,7 +24,6 @@ document.querySelectorAll("i").forEach((i) => (i.outerHTML = I(i.textContent)));
 const types = ["光学系统", "光路仿真", "点列图", "参数扫描", "耦合效率", "模型训练", "文本备注"],
   sym = ["axis-3d", "scan-line", "chart-scatter", "activity", "chart-no-axes-column", "layers", "type"];
 let g = {
-    r: 4.088,
     n: [
       [0, 130, 163],
       [1, 555, 125],
@@ -16,7 +31,7 @@ let g = {
       [3, 555, 456],
       [4, 904, 473],
       [5, 179, 558],
-    ].map(([t, x, y], id) => ({ id, t, x, y })),
+    ].map(([t, x, y], id) => ({ id, t, x, y, ...(t === 0 ? { r: 4.088 } : t === 3 ? defaults : {}) })),
     e: [
       [0, 1],
       [1, 2],
@@ -50,10 +65,142 @@ import { api, loadProject, snapshot, submit, result } from "./api.js";
 import { lens, rays, spots, scanPlot, bars, percentText, empty } from "./charts.js";
 let sample;
 let connecting = false;
-const outputs = {},
-  titles = { simulation: "光学仿真", scan: "参数扫描", training: "联合训练" };
-const kinds = ["simulation", "simulation", "simulation", "scan", "simulation", "training"];
-const active = (t) => job && kinds[t] === job.kind;
+
+const outputs = new Map(),
+  records = new Map();
+let queue = null,
+  sourceId = 0,
+  scanId = 3;
+const titles = { simulation: "光学仿真", scan: "参数扫描", training: "联合训练" };
+const active = (n) =>
+  !!job && (job.nodeId === n.id || ([2, 4].includes(n.t) && parent(g, n.id)?.id === job.nodeId));
+function tag(n) {
+  const src = root(g, n.id);
+  return src?.t === 0 ? "系统 " + (src.id + 1) : n.t === 5 ? "独立训练" : "未连接";
+}
+function name(n) {
+  return types[n.t] + " #" + (n.id + 1);
+}
+function persist() {
+  if (!sample || connecting) return;
+  remember("workspace", {
+    g,
+    uid,
+    sourceId,
+    scanId,
+    records: [...records].filter(([id]) => get(id)),
+    queue: queue?.current?.id ? queue : null,
+  });
+}
+window.addEventListener("pagehide", persist);
+function syncPanel() {
+  const current = get(sel),
+    src = root(g, sel);
+  if (src?.t === 0) sourceId = src.id;
+  if (get(sourceId)?.t !== 0) sourceId = g.n.find((n) => n.t === 0)?.id;
+  const systems = g.n.filter((n) => n.t === 0);
+  $("systems").replaceChildren(
+    ...systems.map((n) => new Option(tag(n) + " · " + n.r.toFixed(3) + " mm", n.id)),
+  );
+  $("systems").value = sourceId ?? "";
+  const scans = children(g, sourceId).filter((n) => n.t === 3);
+  let branch = src?.t === 0 ? ancestors(g, sel).find((n) => n.t === 3) : null;
+  scanId = branch?.id ?? scans.find((n) => n.id === scanId)?.id ?? scans[0]?.id;
+  $("scanList").replaceChildren(...scans.map((n) => new Option("扫描 #" + (n.id + 1), n.id)));
+  $("scanList").value = scanId;
+  $("scanList").hidden = scans.length < 2;
+  $("fork").disabled = sourceId == null;
+  const target = get(scanId);
+  for (let [field, key] of [
+    ["low", "lower"],
+    ["high", "upper"],
+    ["points", "points"],
+  ]) {
+    let control = $(field);
+    control.value = target?.[key] ?? "";
+    control.disabled = !target || !!job;
+  }
+  $("validatePeak").disabled = !target || !!job;
+  $("validatePeak").textContent =
+    target && children(g, target.id).length ? "定位峰值验证" : "添加峰值验证分支";
+  $("scan").disabled = !target || !!job;
+  $("train").disabled = !!job;
+  $("all").disabled = !!job;
+  if (!job)
+    $("run").innerHTML =
+      I("play") +
+      (sel === -1 ? "运行选区" : current?.t === 0 ? "运行分支" : current ? "运行节点" : "运行全部");
+  persist();
+}
+function addValidation() {
+  const scan = get(scanId);
+  if (!scan || !parent(g, scan.id)) return toast("请连接光学系统和扫描节点");
+  const existing = children(g, scan.id).find((n) => n.t === 1);
+  if (existing) {
+    canvas();
+    focus(existing);
+    return;
+  }
+  save();
+  const y = Math.max(...g.n.map((n) => n.y + box(n).h)) + 130;
+  const sim = { t: 1, id: uid++, x: scan.x + box(scan).w + 110, y };
+  const spot = { t: 2, id: uid++, x: sim.x + 385, y };
+  const efficiency = { t: 4, id: uid++, x: spot.x, y: y + 300 };
+  g.n.push(sim, spot, efficiency);
+  g.e.push([scan.id, sim.id], [sim.id, spot.id], [sim.id, efficiency.id]);
+  sel = sim.id;
+  canvas();
+  render();
+  fit();
+  msg("已添加峰值验证分支。运行 " + name(sim) + " 将先扫描，再用采样峰值对应的半径仿真。原系统保持不变。");
+}
+$("validatePeak").onclick = addValidation;
+function cloneBranch(id) {
+  let a = subtree(g, id).map((i) => box(get(i)));
+  let dy =
+    Math.max(...g.n.map((n) => n.y + box(n).h + (n.t === 0 ? 120 : 0))) +
+    125 -
+    Math.min(...a.map((n) => n.y));
+  save();
+  sel = fork(g, id, () => uid++, dy);
+  canvas();
+  render();
+  let r = extent(subtree(g, sel).map((i) => box(get(i))));
+  z = Math.min(1, (board.clientWidth - 105) / (r.w + 30), (board.clientHeight - 80) / (r.h + 135));
+  X = (board.clientWidth + 70 - r.w * z) / 2 - r.x * z;
+  Y = (board.clientHeight - r.h * z) / 2 - r.y * z;
+  view();
+  toast("已复制分支 · " + tag(get(sel)));
+}
+$("fork").onclick = () => cloneBranch(sourceId);
+$("systems").onchange = (e) => {
+  canvas();
+  focus(get(+e.target.value));
+};
+$("scanList").onchange = (e) => {
+  canvas();
+  focus(get(+e.target.value));
+};
+for (let [field, key] of [
+  ["low", "lower"],
+  ["high", "upper"],
+  ["points", "points"],
+]) {
+  $(field).onchange = (e) => {
+    const n = get(scanId);
+    if (!n) return;
+    let data = { ...n, [key]: +e.target.value };
+    try {
+      checkScan(data);
+      save();
+      n[key] = data[key];
+      refresh();
+    } catch (err) {
+      toast(err.message);
+      e.target.value = n[key];
+    }
+  };
+}
 function graphic(n) {
   if (n.t === 6)
     return (
@@ -62,9 +209,12 @@ function graphic(n) {
       "</div>"
     );
   if (!sample) return empty("等待连接光学引擎");
-  if (n.t === 0) return lens(sample.project, g.r);
-  if (active(n.t)) return empty(titles[job.kind] + " · 计算中");
-  const d = outputs[kinds[n.t]];
+  if (n.t === 0) return lens(sample.project, n.r);
+  if (active(n)) return empty(titles[job.kind] + " · 计算中");
+  const d = read(g, n.id, outputs);
+  if (n.t !== 5 && root(g, n.id)?.t !== 0) return empty("未连接 · 请拖入上游输出");
+  if (!d && outputs.has([2, 4].includes(n.t) ? parent(g, n.id)?.id : n.id))
+    return empty("输入已改变 · 请重新运行");
   if (!d)
     return empty(
       [
@@ -76,7 +226,7 @@ function graphic(n) {
         "内置数据集 · 点击联合训练",
       ][n.t],
     );
-  if (n.t !== 5 && d.radius !== g.r) return empty("L2 已改变 · 请重新运行");
+
   if (n.t === 1) return rays(d.ray);
   if (n.t === 2) return spots(d.spot);
   if (n.t === 3) return scanPlot(d);
@@ -98,18 +248,20 @@ function statusLights() {
   for (let n of g.n) {
     let card = el(n.id),
       lamp = card.querySelector(".head .dot"),
-      d = outputs[kinds[n.t]];
-    let ready = n.t === 0 ? !!sample : d && (n.t === 5 || d.radius === g.r);
-    lamp.style.background = active(n.t) ? "#2563eb" : ready ? "#30b862" : "#ccc";
-    lamp.title = active(n.t) ? "运行中" : ready ? "就绪" : "未计算或已过期";
-    card.classList.toggle("busy", !!active(n.t));
+      d = read(g, n.id, outputs);
+    card.dataset.source = tag(n);
+    card.querySelector(".head").title = ancestors(g, n.id).map(name).join(" → ");
+    let ready = n.t === 0 ? !!sample : !!d;
+    lamp.style.background = active(n) ? "#2563eb" : ready ? "#30b862" : "#ccc";
+    lamp.title = active(n) ? "运行中" : ready ? "就绪" : "未计算或已过期";
+    card.classList.toggle("busy", !!active(n));
   }
 }
 const head = (n) =>
     '<div class="head">' +
     I(sym[n.t]) +
     '<span class="grow">' +
-    types[n.t] +
+    name(n) +
     '</span><span class="dot"></span>' +
     B("ellipsis", "节点菜单", 'data-a="menu"') +
     "</div>",
@@ -637,7 +789,7 @@ async function exportSet(copy) {
       c.clip();
       c.fillStyle = "#191919";
       c.font = '600 17px "Microsoft YaHei",sans-serif';
-      c.fillText(types[n.t], 17, 30);
+      c.fillText(name(n), 17, 30);
       c.fillStyle = "#eee";
       c.fillRect(1, 46, width - 2, 1);
       c.fillStyle = "#222";
@@ -695,7 +847,7 @@ function render() {
         n.id +
         '" class="' +
         (sel === n.id ? "sel " : sel === -1 && many.includes(n.id) ? "picked " : "") +
-        (active(n.t) ? "busy" : "") +
+        (active(n) ? "busy" : "") +
         '" style="transform:scale(' +
         (n.factor || 1) +
         ");left:" +
@@ -708,7 +860,8 @@ function render() {
         head(n) +
         body(n) +
         handles(n) +
-        '<button class="port in" title="输入"></button><button class="port out" title="拖动连线"></button>' +
+        ([1, 2, 3, 4].includes(n.t) ? '<button class="port in" title="输入 · 拖回上游输出"></button>' : "") +
+        ([0, 1, 3].includes(n.t) ? '<button class="port out" title="输出 · 拖到下游节点"></button>' : "") +
         (sel === n.id
           ? '<div class="tools">' +
             [
@@ -729,9 +882,9 @@ function render() {
             "</div>" +
             (n.t === 0
               ? '<div class="pop"><div class="row"><span class="grow">L2 曲率半径</span><input type="number" id="radius" min="3.5" max="5" step=".001" value="' +
-                g.r.toFixed(3) +
+                n.r.toFixed(3) +
                 '">mm</div><input id="slider" type="range" min="3.5" max="5" step=".001" value="' +
-                g.r +
+                n.r +
                 '"></div>'
               : "")
           : "") +
@@ -739,22 +892,23 @@ function render() {
     )
     .join("");
   if ($("slider")) {
+    const system = get(sel);
     let s = $("slider"),
       r = $("radius");
     s.onpointerdown = () => save();
     s.onkeydown = () => save();
     s.oninput = () => {
-      g.r = +s.value;
-      r.value = g.r.toFixed(3);
+      system.r = +s.value;
+      r.value = system.r.toFixed(3);
       graphs();
       lines();
       view();
     };
     r.onchange = () => {
       save();
-      g.r = +clamp(+r.value, 3.5, 5).toFixed(3);
-      s.value = g.r;
-      r.value = g.r.toFixed(3);
+      system.r = +clamp(+r.value, 3.5, 5).toFixed(3);
+      s.value = system.r;
+      r.value = system.r.toFixed(3);
       graphs();
       lines();
       view();
@@ -767,6 +921,7 @@ function render() {
   $("redo").disabled = !v.length;
 }
 function graphs() {
+  syncPanel();
   statusLights();
   g.n.forEach((n) => (el(n.id).querySelector(".graphic").innerHTML = graphic(n)));
   if (!$("desk").hidden)
@@ -840,7 +995,7 @@ function lines() {
         '" stroke="transparent" stroke-width="14" fill="none" data-edge="' +
         idx +
         '" style="cursor:pointer"><title>双击断开连线</title></path>';
-      if (active(q.t))
+      if (active(q))
         ss +=
           '<circle r="4" fill="#2059ff" style="filter:drop-shadow(0 0 4px #306aff)"><animateMotion dur="2.4s" repeatCount="indefinite" path="' +
           s +
@@ -848,7 +1003,10 @@ function lines() {
     }
   }
   g.e.forEach(([a, b], i) => wire(a, get(b), i));
-  if (link) wire(link.id, link.pos);
+  if (link?.reverse) {
+    const q = box(get(link.id));
+    ss += path("M" + link.pos.x + " " + link.pos.y + " L" + q.x + " " + (q.y + q.h / 2), "#356aff", 1.6);
+  } else if (link) wire(link.id, link.pos);
   $("edges").innerHTML = ss;
 }
 let mini;
@@ -959,7 +1117,11 @@ function add(t, p, copy) {
     id: uid++,
   };
   delete n.group;
+  if (t === 0 && !copy) n.r = sample?.project.surfaces[2].radius_mm ?? 4.088;
+  if (t === 3 && !copy) Object.assign(n, defaults);
   g.n.push(n);
+  const upstream = copy && parent(g, copy.id);
+  if (upstream) g.e.push([upstream.id, n.id]);
   sel = n.id;
   render();
   if (t === 6 && !copy) edit(n);
@@ -985,7 +1147,7 @@ function action(a, id, e) {
     render();
   }
   if (a === "copy") add(n.t, { x: n.x + 45, y: n.y + 65 }, n);
-  if (a === "run" && kinds[n.t]) run(kinds[n.t]);
+  if (a === "run") run([id]);
   if (a === "menu")
     menu(e, [
       ...(n.t === 6
@@ -998,6 +1160,7 @@ function action(a, id, e) {
       ["恢复默认尺寸", () => resetSize(n)],
       ["定位节点", () => focus(n)],
       ["复制节点", () => action("copy", id)],
+      ...([0, 1, 3].includes(n.t) ? [["复制实验分支", () => cloneBranch(n.id)]] : []),
       [
         "断开全部连线",
         () => {
@@ -1103,7 +1266,7 @@ board.onpointerdown = (e) => {
     return;
   }
   if (e.target.closest(".port")) {
-    link = { id: n.id, pos: point(e) };
+    link = { id: n.id, pos: point(e), reverse: e.target.classList.contains("in") };
     return;
   }
   if (e.target.closest("button")) return;
@@ -1171,6 +1334,7 @@ window.onpointermove = (e) => {
   view();
 };
 window.onpointerup = (e) => {
+  if (drag?.moved) persist();
   clearGuides();
   if (drag?.marquee) {
     $("marquee").hidden = true;
@@ -1182,10 +1346,18 @@ window.onpointerup = (e) => {
   if (link) {
     let a = e.target.closest("article"),
       id = a ? +a.dataset.id : null;
-    if (a && id !== link.id && !g.e.some((i) => i.includes(id) && i.includes(link.id))) {
-      save();
-      g.e.push([link.id, id]);
-      toast("已连接节点");
+
+    if (a && id !== link.id) {
+      const edge = link.reverse ? [id, link.id] : [link.id, id];
+      try {
+        checkEdge(g, ...edge);
+        save();
+        g.e.push(edge);
+        graphs();
+        toast(name(get(edge[0])) + " → " + name(get(edge[1])));
+      } catch (err) {
+        toast(err.message);
+      }
     }
     link = null;
     lines();
@@ -1205,7 +1377,7 @@ board.ondblclick = (e) => {
   if (e.target.dataset.edge != null) {
     save();
     g.e.splice(+e.target.dataset.edge, 1);
-    lines();
+    render();
   } else if (a) {
     let n = get(+a.dataset.id);
     n.t === 6 ? edit(n) : preview(n);
@@ -1241,6 +1413,39 @@ $("map").onclick = (e) => {
   view();
 };
 function arrange() {
+  // For an ungrouped graph, keep each optical system and its descendants in one band.
+  if (!groups().length && g.n.length) {
+    save();
+    let top = 115;
+    const sources = g.n.filter((n) => !parent(g, n.id));
+    for (const source of sources) {
+      const layers = [];
+      for (const id of subtree(g, source.id)) {
+        const depth = ancestors(g, id).length - 1;
+        (layers[depth] ??= []).push(get(id));
+      }
+      let x = 120,
+        height = 0;
+      for (const layer of layers) {
+        let y = top,
+          width = 0;
+        for (const n of layer) {
+          const { w, h } = box(n);
+          n.x = x;
+          n.y = y;
+          width = Math.max(width, w);
+          y += h + 95 + (n.t === 0 ? 105 : 0);
+        }
+        height = Math.max(height, y - top);
+        x += width + 105;
+      }
+      top += height + 65;
+    }
+    render();
+    fit();
+    return;
+  }
+
   if (groups().length) {
     save();
     let x = 125,
@@ -1268,37 +1473,6 @@ function arrange() {
     fit();
     return;
   }
-  save();
-  if (g.n.some((n) => n.width || n.factor)) {
-    let x = 125,
-      y = 90,
-      h = 0;
-    for (const n of g.n) {
-      let b = box(n);
-      if (x > 125 && x + b.w > 1450) {
-        x = 125;
-        y += h + 115;
-        h = 0;
-      }
-      n.x = x;
-      n.y = y;
-      x += b.w + 96;
-      h = Math.max(h, b.h + (n.t === 0 ? 116 : 0));
-    }
-    render();
-    fit();
-    return;
-  }
-  let count = {};
-  g.n.forEach((n) => {
-    let j = count[n.t] || 0;
-    count[n.t] = j + 1;
-    let src = JSON.parse(original).n[n.t];
-    n.x = src ? src.x : 130 + 350 * (j % 3);
-    n.y = src ? src.y + j * 875 : 890 + 250 * Math.floor(j / 3);
-  });
-  render();
-  fit();
 }
 $("arrange").onclick = arrange;
 $("minus").onclick = () => zoom(0.85);
@@ -1340,9 +1514,8 @@ function refresh() {
   graphs();
   lines();
   view();
-  $("run").innerHTML = job ? I("square") + "取消" : I("play") + "运行仿真";
+  if (job) $("run").innerHTML = I("square") + "取消";
   $("run").disabled = !!job && !job.id;
-  for (let b of document.querySelectorAll("#tasks button,#tasks input")) b.disabled = !!job;
 }
 function progressText(text, value = 0) {
   status.textContent = text;
@@ -1379,84 +1552,103 @@ function summary(d) {
     "。"
   );
 }
-async function run(kind = "simulation", restored = null) {
-  if (connecting) return toast("正在恢复任务，请稍候");
-  if (job) return toast("已有任务正在运行");
+
+function fingerprint(id) {
+  return JSON.stringify(
+    ancestors(g, id).map(({ id, t, r, lower, upper, points }) => [id, t, r, lower, upper, points]),
+  );
+}
+async function run(
+  targets = sel == null ? g.n.filter((n) => n.t === 0).map((n) => n.id) : chosen(),
+  resume = null,
+) {
+  if (connecting || job || queue) return toast("请等待当前任务完成");
   if (!sample) return connect();
-  const radius = restored?.radius ?? g.r;
-  const task = restored || { kind, radius };
-  if (kind === "scan" && !restored) {
-    task.lower = +$("low").value;
-    task.upper = +$("high").value;
-    task.points = +$("points").value;
-    if (!(
-      task.lower >= 3.5 &&
-      task.upper <= 5 &&
-      task.lower < task.upper &&
-      Number.isInteger(task.points) &&
-      task.points >= 5 &&
-      task.points <= 41
-    )) {
-      toast("扫描范围 3.5–5 mm，下限小于上限，采样点数 5–41");
-      return;
-    }
-  }
-  const request = snapshot(sample, radius);
-  job = task;
-  refresh();
-  progressText("正在提交" + titles[kind]);
   try {
-    if (!task.id) {
-      const reply = await submit(task, request);
-      if (!reply.job_id) throw Error("任务编号为空");
-      task.id = reply.job_id;
-    }
-    remember("active", task);
-    $("run").disabled = false;
+    if (!resume) {
+      const ids = plan(g, targets);
+      queue = { ids, signatures: ids.map(fingerprint), index: 0, current: null };
+    } else queue = resume;
     msg(
-      titles[kind] +
-        " · " +
-        task.id +
-        (kind === "training"
-          ? "\n使用内置数据集，与当前镜头参数独立。"
-          : kind === "scan"
-            ? "\n" + task.lower + " – " + task.upper + " mm · " + task.points + " 点"
-            : "\nL2 = " + radius.toFixed(3) + " mm"),
+      "执行顺序 · " +
+        queue.ids
+          .slice(queue.index)
+          .map((i) => (get(i) ? name(get(i)) : "已删除"))
+          .join(" → "),
     );
-    let state;
-    while (true) {
-      state = await api("jobs/" + encodeURIComponent(task.id));
-      let frac = state.progress || 0;
-      progressText(
-        titles[kind] +
-          " · " +
-          (task.cancel ? "取消中" : state.status === "queued" ? "排队中" : Math.round(frac * 100) + "%"),
-        frac,
-      );
-      if (["completed", "cancelled", "failed"].includes(state.status)) break;
-      await new Promise((resolve) => setTimeout(resolve, 800));
+    for (; queue.index < queue.ids.length; queue.index++) {
+      const id = queue.ids[queue.index];
+      if (queue.signatures[queue.index] !== fingerprint(id)) throw Error("分支已变化，已停止本次执行");
+      const spec = input(g, id, outputs);
+      if (!spec || (queue.current && queue.current.signature !== spec.signature))
+        throw Error("上游结果不可用，请重新执行分支");
+      const task = queue.current || spec;
+      const prefix = queue.index + 1 + "/" + queue.ids.length + " · " + tag(get(id)) + " · ";
+      await execute(task, prefix);
+      queue.current = null;
     }
-    remember("active", null);
-    if (state.status !== "completed")
-      throw Error(
-        state.status === "cancelled"
-          ? "任务已取消"
-          : state.error?.message || String(state.error || "计算失败"),
-      );
-    const d = { ...task, ...(await result(task, request, state)) };
-    outputs[kind] = d;
-    remember(kind, task);
-    progressText(titles[kind] + "已完成", 1);
-    msg(summary(d) + (kind !== "training" && g.r !== radius ? "\n当前半径已改变，请重新运行。" : ""));
-    toast(titles[kind] + "已完成");
+    progressText("已完成 · " + queue.ids.length + " 个计算任务", 1);
+    toast("计算完成");
   } catch (err) {
-    progressText("未完成 · " + titles[kind]);
-    msg(err.message + "\n" + (task.id ? "任务 " + task.id : "请检查本地服务或参数。"));
+    progressText("执行停止");
+    msg(err.message + (job?.id ? " · " + job.id : ""));
     toast(err.message);
   } finally {
+    queue = null;
     job = null;
     refresh();
   }
+}
+async function execute(task, prefix) {
+  const { kind, radius } = task;
+  const request = snapshot(sample, radius);
+  job = task;
+  refresh();
+  progressText(prefix + titles[kind]);
+  if (!task.id) {
+    const reply = await submit(task, request);
+    if (!reply.job_id) throw Error("任务编号为空");
+    task.id = reply.job_id;
+  }
+  queue.current = task;
+  persist();
+  $("run").disabled = false;
+  msg(
+    (get(task.nodeId) ? name(get(task.nodeId)) : titles[kind]) +
+      " · " +
+      task.id +
+      (kind === "training"
+        ? "\n使用内置数据集，与当前镜头参数独立。"
+        : kind === "scan"
+          ? "\n" + task.lower + " – " + task.upper + " mm · " + task.points + " 点"
+          : "\nL2 = " + radius.toFixed(3) + " mm"),
+  );
+  let state;
+  while (true) {
+    state = await api("jobs/" + encodeURIComponent(task.id));
+    let frac = state.progress || 0;
+    progressText(
+      prefix +
+        titles[kind] +
+        " · " +
+        (task.cancel ? "取消中" : state.status === "queued" ? "排队中" : Math.round(frac * 100) + "%"),
+      frac,
+    );
+    if (["completed", "cancelled", "failed"].includes(state.status)) break;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  }
+
+  if (state.status !== "completed")
+    throw Error(
+      state.status === "cancelled" ? "任务已取消" : state.error?.message || String(state.error || "计算失败"),
+    );
+  const d = { ...task, ...(await result(task, request, state)) };
+
+  if (task.cancel) throw Error("任务已取消");
+  if (input(g, task.nodeId, outputs)?.signature !== task.signature) throw Error("输入已变化，已丢弃旧结果");
+  outputs.set(task.nodeId, d);
+  records.set(task.nodeId, task);
+  msg(prefix + name(get(task.nodeId)) + " · " + summary(d));
 }
 function remember(key, task) {
   try {
@@ -1471,50 +1663,64 @@ function last(key) {
     return null;
   }
 }
+
 async function connect() {
   if (connecting) return;
   connecting = true;
   $("run").disabled = true;
+  let resume;
   try {
     sample = await loadProject();
-    const activeTask = last("active");
-    g.r =
-      activeTask?.radius ??
-      last("simulation")?.radius ??
-      last("scan")?.radius ??
-      sample.project.surfaces[2].radius_mm;
-    const range = activeTask?.kind === "scan" ? activeTask : last("scan");
-    if (range) {
-      $("low").value = range.lower;
-      $("high").value = range.upper;
-      $("points").value = range.points;
-    }
-    $("connection").textContent = "本地光学引擎";
-    progressText("已连接 · 780 nm 四透镜");
-    msg("选择「运行仿真」计算当前镜头。扫描使用下方设定的区间，联合训练使用独立的内置样本。");
-    render();
-    for (let kind of Object.keys(titles)) {
-      let task = last(kind);
-      if (!task?.id) continue;
-      try {
-        let state = await api("jobs/" + encodeURIComponent(task.id));
-        if (state.status === "completed") {
-          outputs[kind] = { ...task, ...(await result(task, snapshot(sample, task.radius), state)) };
-          msg("已恢复 · " + summary(outputs[kind]));
-        }
-      } catch {
-        remember(kind, null);
+    const stored = last("workspace");
+    if (stored) {
+      validate(stored.g);
+      g = stored.g;
+      uid = Math.max(stored.uid, ...g.n.map((n) => n.id + 1));
+      groupNo = Math.max(0, ...g.n.map((n) => n.group || 0));
+      sourceId = stored.sourceId;
+      scanId = stored.scanId;
+      sel = sourceId ?? null;
+      resume = stored.queue;
+      for (const [id, task] of stored.records) if (get(id)) records.set(id, task);
+    } else {
+      const previous = last("simulation"),
+        scan = last("scan");
+      g.n[0].r = previous?.radius ?? scan?.radius ?? sample.project.surfaces[2].radius_mm;
+      if (scan) Object.assign(get(3), { lower: scan.lower, upper: scan.upper, points: scan.points });
+      for (const id of [1, 3, 5]) {
+        const task = last(kinds[get(id).t]);
+        if (task?.id && (id === 5 || task.radius === get(0).r))
+          records.set(id, { ...task, ...input(g, id, outputs) });
       }
     }
-    refresh();
-    connecting = false;
-    if (activeTask?.id && Object.hasOwn(titles, activeTask.kind)) await run(activeTask.kind, activeTask);
+    $("connection").textContent = "本地光学引擎";
+    progressText("已连接 · " + g.n.filter((n) => n.t === 0).length + " 个系统");
+    msg(
+      "选择光学系统运行整条分支，或选中下游节点只运行它所需的上游。将扫描输出连接到仿真，可用采样峰值半径验证。",
+    );
+    render();
+    if (stored) fit();
+    for (const [id, task] of [...records].sort(
+      ([a], [b]) => ancestors(g, a).length - ancestors(g, b).length,
+    )) {
+      if (input(g, id, outputs)?.signature !== task.signature) continue;
+      try {
+        const state = await api("jobs/" + encodeURIComponent(task.id));
+        if (state.status === "completed")
+          outputs.set(id, { ...task, ...(await result(task, snapshot(sample, task.radius), state)) });
+      } catch {
+        msg("无法恢复 " + name(get(id)) + "，请重新运行。");
+      }
+    }
   } catch (err) {
+    msg("加载失败：" + err.message);
+    progressText("请检查本地服务");
+    sample = null;
+  } finally {
     connecting = false;
-    msg("无法连接：" + err.message);
-    progressText("连接失败，点击运行重试");
-    $("run").disabled = false;
   }
+  if (resume && sample) return run([], resume);
+  refresh();
 }
 $("run").onclick = async () => {
   if (!job) return run();
@@ -1528,8 +1734,13 @@ $("run").onclick = async () => {
     toast(err.message);
   }
 };
-$("scan").onclick = () => run("scan");
-$("train").onclick = () => run("training");
+$("all").onclick = () => run(g.n.filter((n) => n.t === 0).map((n) => n.id));
+$("scan").onclick = () => (scanId != null ? run([scanId]) : toast("请先连接扫描节点"));
+$("train").onclick = () => {
+  const n = get(sel)?.t === 5 ? get(sel) : g.n.find((n) => n.t === 5);
+  if (n) run([n.id]);
+  else toast("请先添加模型训练节点");
+};
 function send(s) {
   s = s.trim();
   if (!s) return;
@@ -1541,13 +1752,14 @@ function send(s) {
     let r = +match[1];
     if (r < 3.5 || r > 5) return msg("示例半径范围是 3.5–5 mm。");
     save();
-    g.r = +r.toFixed(3);
-    sel = g.n.find((n) => !n.t)?.id;
+    if (!get(sourceId)) return msg("请添加光学系统");
+    get(sourceId).r = +r.toFixed(3);
+    sel = sourceId;
     render();
     msg("已更改半径，运行仿真后更新结果。");
   } else if (/整理|排版/.test(s)) arrange();
-  else if (/扫描/.test(s)) run("scan");
-  else if (/训练/.test(s)) run("training");
+  else if (/扫描/.test(s)) $("scan").click();
+  else if (/训练/.test(s)) $("train").click();
   else if (/仿真|运行/.test(s)) run();
   else msg("本地指令支持运行仿真、扫描 L2、联合训练、半径改为 4.1 mm、整理画布。");
 }
@@ -1597,6 +1809,7 @@ $("toggle").onclick = () => {
 window.onresize = () => fit(false);
 window.onkeydown = (e) => {
   if ($("viewer").open) return;
+  if (e.target.tagName === "SELECT") return;
   if (e.key === "Escape" && !$("menu").hidden) {
     $("menu").hidden = true;
     return;

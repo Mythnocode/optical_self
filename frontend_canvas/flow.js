@@ -1,0 +1,123 @@
+export const kinds = { 1: "simulation", 3: "scan", 5: "training" };
+const accepts = { 1: [0, 3], 2: [1], 3: [0], 4: [1] };
+export const defaults = { lower: 3.938, upper: 4.238, points: 7 };
+export const node = (g, id) => g.n.find((n) => n.id === id);
+export const parent = (g, id) => node(g, g.e.find((e) => e[1] === id)?.[0]);
+export const children = (g, id) => g.e.filter((e) => e[0] === id).map((e) => node(g, e[1]));
+export function ancestors(g, id) {
+  const visited = new Set(),
+    chain = [];
+  for (let p = node(g, id); p; p = parent(g, p.id)) {
+    if (visited.has(p.id)) throw Error("连线形成循环");
+    visited.add(p.id);
+    chain.unshift(p);
+  }
+  return chain;
+}
+export function root(g, id) {
+  return ancestors(g, id)[0];
+}
+export function subtree(g, id) {
+  const seen = new Set([id]);
+  for (const next of seen) for (const child of children(g, next)) seen.add(child.id);
+  return [...seen];
+}
+export function checkEdge(g, a, b) {
+  const from = node(g, a),
+    to = node(g, b);
+  if (!from || !to || a === b) throw Error("请选择两个不同的节点");
+  if (subtree(g, b).includes(a)) throw Error("不能形成循环连线");
+  if (!accepts[to.t]?.includes(from.t))
+    throw Error("不兼容：系统可接扫描或仿真，扫描可接仿真，仿真可接点列图或效率");
+  if (parent(g, b)) throw Error("已有输入，请先双击旧连线断开");
+}
+export function validate(g) {
+  const partial = { n: g.n, e: [] };
+  const seen = new Set();
+  for (const n of g.n) {
+    if (
+      !Number.isSafeInteger(n.id) ||
+      n.id < 0 ||
+      seen.has(n.id) ||
+      !Number.isInteger(n.t) ||
+      n.t < 0 ||
+      n.t > 6
+    )
+      throw Error("节点编号或类型错误");
+    seen.add(n.id);
+    for (const k of ["x", "y", "width", "factor", "group"])
+      if (n[k] != null && !Number.isFinite(n[k])) throw Error("节点布局错误");
+    if (n.t === 0 && !(Number.isFinite(n.r) && n.r >= 3.5 && n.r <= 5)) throw Error("半径超出范围");
+    if (n.t === 3) checkScan(n);
+  }
+  for (const [a, b] of g.e) {
+    checkEdge(partial, a, b);
+    partial.e.push([a, b]);
+  }
+}
+export function checkScan({ lower, upper, points }) {
+  if (!(
+    Number.isFinite(lower) &&
+    Number.isFinite(upper) &&
+    lower >= 3.5 &&
+    upper <= 5 &&
+    lower < upper &&
+    Number.isInteger(points) &&
+    points >= 5 &&
+    points <= 41
+  ))
+    throw Error("扫描范围 3.5–5 mm，下限小于上限，采样点数 5–41");
+}
+// Sources expand downstream. Target nodes require only their own upstream jobs.
+export function plan(g, targets) {
+  const jobs = new Set();
+  for (const id of targets) {
+    const n = node(g, id);
+    if (!n || n.t === 6) continue;
+    for (const target of n.t === 0 ? subtree(g, id) : [id]) {
+      const chain = ancestors(g, target);
+      if (![0, 5].includes(chain[0].t))
+        throw Error("节点 #" + target + " 缺少输入，请先连接光学系统和相应的上游节点");
+      for (const step of chain) if (kinds[step.t]) jobs.add(step.id);
+    }
+  }
+  if (!jobs.size) throw Error("请连接仿真或扫描节点后再运行");
+  return [...jobs];
+}
+// A task is valid only for this exact path, parameter set and upstream result.
+export function input(g, id, outputs) {
+  const n = node(g, id);
+  if (!n || !kinds[n.t]) return null;
+  const path = ancestors(g, id),
+    source = path[0],
+    up = parent(g, id);
+  if (source.t !== 0 && source.t !== 5) return null;
+  const config = n.t === 3 ? { lower: n.lower, upper: n.upper, points: n.points } : {};
+  const scan = up?.t === 3 ? read(g, up.id, outputs) : null;
+  if (up?.t === 3 && !scan) return null;
+  const radius = scan?.best[0] ?? source.r ?? 4.088;
+  const signature = JSON.stringify([path.map((p) => p.id), source.r, config, scan?.id]);
+  return { kind: kinds[n.t], nodeId: id, radius, signature, ...config };
+}
+export function read(g, id, outputs) {
+  const n = node(g, id);
+  if (!n) return;
+  if ([2, 4].includes(n.t)) return read(g, parent(g, id)?.id, outputs);
+  const d = outputs.get(id);
+  if (d && input(g, id, outputs)?.signature === d.signature) return d;
+}
+export function fork(g, id, next, offset) {
+  const ids = subtree(g, id),
+    map = new Map(ids.map((i) => [i, next()]));
+  const copies = ids.map((i) => {
+    const n = structuredClone(node(g, i));
+    n.id = map.get(i);
+    delete n.group;
+    n.y += offset;
+    return n;
+  });
+  const edges = g.e.filter(([, b]) => map.has(b)).map(([a, b]) => [map.get(a) ?? a, map.get(b)]);
+  g.n.push(...copies);
+  g.e.push(...edges);
+  return map.get(id);
+}

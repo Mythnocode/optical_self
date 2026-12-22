@@ -756,3 +756,68 @@ aside {
     margin: 6px 12px;
   }
 }
+.branch {
+  padding: 4px 18px 10px;
+  border-bottom: 1px solid #eee;
+}
+.branch select,
+#scanList {
+  background: white;
+  border: 1px solid #ddd;
+  border-radius: 7px;
+  padding: 7px;
+  color: #18191c;
+  min-width: 0;
+  font: inherit;
+}
+.branch button {
+  background: #f4f4f5;
+  font-size: 13px;
+}
+.branch button:hover {
+  background: #eaeaea;
+}
+#all {
+  width: 100%;
+  margin-top: 7px;
+}
+article .head {
+  font-size: 15px;
+  gap: 6px;
+  padding-left: 10px;
+}
+article[data-source]:not([data-source="未连接"]) .head .grow {
+  white-space: nowrap;
+}
+article[data-source]::after {
+  content: attr(data-source);
+  position: absolute;
+  right: 12px;
+  top: 49px;
+  pointer-events: none;
+  color: #666;
+  font-size: 10px;
+}
+article .graphic {
+  padding-top: 21px;
+}
+@media (max-height: 780px) {
+  #tasks .ranges {
+    margin: 5px 0;
+  }
+  #chat {
+    padding: 6px 14px;
+  }
+  .branch {
+    padding: 0 16px 6px;
+  }
+}
+#validatePeak {
+  width: 100%;
+  margin-top: 6px;
+  background: #f5f5f6;
+  font-size: 13px;
+}
+#validatePeak:hover {
+  background: #eaeaea;
+}
