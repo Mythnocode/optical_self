@@ -1,0 +1,1681 @@
+import icons from "./icons.js";
+const $ = (id) => document.getElementById(id),
+  I = (k) => icons[k] || "",
+  B = (icon, title, attr = "") => '<button title="' + title + '" ' + attr + ">" + I(icon) + "</button>",
+  seq = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join(""),
+  clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+document.querySelectorAll("i").forEach((i) => (i.outerHTML = I(i.textContent)));
+const types = ["光学系统", "光路仿真", "点列图", "参数扫描", "耦合效率", "模型训练", "文本备注"],
+  sym = ["axis-3d", "scan-line", "chart-scatter", "activity", "chart-no-axes-column", "layers", "type"];
+let g = {
+    r: 4.088,
+    n: [
+      [0, 130, 163],
+      [1, 555, 125],
+      [2, 904, 135],
+      [3, 555, 456],
+      [4, 904, 473],
+      [5, 179, 558],
+    ].map(([t, x, y], id) => ({ id, t, x, y })),
+    e: [
+      [0, 1],
+      [1, 2],
+      [0, 3],
+      [1, 4],
+    ],
+  },
+  sel = 0,
+  mode = 0,
+  u = [],
+  v = [],
+  z = 1,
+  X = 0,
+  Y = 0,
+  base = 1,
+  drag,
+  space = false,
+  job,
+  link = null,
+  tid,
+  uid = 10;
+const original = JSON.stringify(g),
+  get = (id) => g.n.find((n) => n.id === id),
+  el = (id) => $("n" + id),
+  esc = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+  svg = (w, h, s) => '<svg viewBox="0 0 ' + w + " " + h + '">' + s + "</svg>",
+  path = (d, c = "#222", w = 1) =>
+    '<path d="' + d + '" stroke="' + c + '" stroke-width="' + w + '" fill="none"/>',
+  txt = (x, y, s) => '<text x="' + x + '" y="' + y + '" font-size="12" text-anchor="middle">' + s + "</text>";
+import { api, loadProject, snapshot, submit, result } from "./api.js";
+import { lens, rays, spots, scanPlot, bars, percentText, empty } from "./charts.js";
+let sample;
+let connecting = false;
+const outputs = {},
+  titles = { simulation: "光学仿真", scan: "参数扫描", training: "联合训练" };
+const kinds = ["simulation", "simulation", "simulation", "scan", "simulation", "training"];
+const active = (t) => job && kinds[t] === job.kind;
+function graphic(n) {
+  if (n.t === 6)
+    return (
+      '<div style="white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;min-height:68px">' +
+      esc(n.note || "双击编辑备注") +
+      "</div>"
+    );
+  if (!sample) return empty("等待连接光学引擎");
+  if (n.t === 0) return lens(sample.project, g.r);
+  if (active(n.t)) return empty(titles[job.kind] + " · 计算中");
+  const d = outputs[kinds[n.t]];
+  if (!d)
+    return empty(
+      [
+        "",
+        "运行仿真后显示光路",
+        "运行仿真后显示点列",
+        "点击右侧「扫描 L2」",
+        "等待光学仿真",
+        "内置数据集 · 点击联合训练",
+      ][n.t],
+    );
+  if (n.t !== 5 && d.radius !== g.r) return empty("L2 已改变 · 请重新运行");
+  if (n.t === 1) return rays(d.ray);
+  if (n.t === 2) return spots(d.spot);
+  if (n.t === 3) return scanPlot(d);
+  if (n.t === 4)
+    return bars(
+      [
+        ["耦合效率", d.eff, percentText(d.eff)],
+        ["总耦合效率", d.total, percentText(d.total)],
+      ],
+      "L2 = " + d.radius.toFixed(3) + " mm",
+    );
+  if (n.t === 5)
+    return bars(
+      d.scores.map((v, i) => [i ? "XGBoost" : "随机森林", v, v.toFixed(4)]),
+      "测试集 R² · 内置 " + d.samples + " 条样本",
+    );
+}
+function statusLights() {
+  for (let n of g.n) {
+    let card = el(n.id),
+      lamp = card.querySelector(".head .dot"),
+      d = outputs[kinds[n.t]];
+    let ready = n.t === 0 ? !!sample : d && (n.t === 5 || d.radius === g.r);
+    lamp.style.background = active(n.t) ? "#2563eb" : ready ? "#30b862" : "#ccc";
+    lamp.title = active(n.t) ? "运行中" : ready ? "就绪" : "未计算或已过期";
+    card.classList.toggle("busy", !!active(n.t));
+  }
+}
+const head = (n) =>
+    '<div class="head">' +
+    I(sym[n.t]) +
+    '<span class="grow">' +
+    types[n.t] +
+    '</span><span class="dot"></span>' +
+    B("ellipsis", "节点菜单", 'data-a="menu"') +
+    "</div>",
+  body = (n) => '<div class="graphic">' + graphic(n) + "</div>";
+
+const normalWidth = (n) => (n.t === 0 ? 330 : 274);
+function handles(n) {
+  return ["nw", "ne", "sw", "se"]
+    .map(
+      (c) =>
+        '<button class="grip ' +
+        c +
+        '" data-corner="' +
+        c +
+        '" title="拖动缩放 · 双击恢复默认尺寸"></button>',
+    )
+    .join("");
+}
+function resetSize(n) {
+  if (n.width || n.factor) {
+    save();
+    delete n.factor;
+    delete n.width;
+    render();
+  }
+}
+let shown;
+function preview(n) {
+  shown = n;
+  $("chartTitle").textContent = types[n.t];
+  $("largeChart").innerHTML = graphic(n).replaceAll("glass" + n.id, "largeLens");
+  $("viewer").showModal();
+}
+$("closeView").onclick = () => $("viewer").close();
+$("viewer").onclick = (e) => {
+  if (e.target === $("viewer")) $("viewer").close();
+};
+$("imageCopy").onclick = () => exportChart(shown, true);
+$("imageSave").onclick = () => exportChart(shown, false);
+async function png(n) {
+  const root = el(n.id).querySelector(".graphic"),
+    src = root.querySelector("svg"),
+    v = src.viewBox.baseVal;
+  const w = Math.max(1800, Math.ceil((n.width || normalWidth(n)) * 2)),
+    h = Math.round((w * v.height) / v.width),
+    pad = Math.round(w * 0.04);
+  const label =
+    root.textContent &&
+    [...root.childNodes]
+      .filter((i) => i.nodeType === 3)
+      .map((i) => i.textContent)
+      .join("")
+      .trim();
+  const svgCopy = src.cloneNode(true);
+  svgCopy.setAttribute("width", w);
+  svgCopy.setAttribute("height", h);
+  svgCopy.style.fontFamily = "Segoe UI, Microsoft YaHei, sans-serif";
+  let image = new Image();
+  image.src =
+    "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svgCopy));
+  await image.decode();
+  let canvas = document.createElement("canvas");
+  canvas.width = w + 2 * pad;
+  canvas.height = h + pad * (label ? 3.5 : 2);
+  let ctx = canvas.getContext("2d");
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, pad, pad, w, h);
+  if (label) {
+    ctx.fillStyle = "#222";
+    ctx.font = Math.round(w * 0.045) + 'px "Segoe UI","Microsoft YaHei",sans-serif';
+    ctx.textAlign = "center";
+    ctx.fillText(label, canvas.width / 2, h + 2.3 * pad);
+  }
+  return new Promise((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(Error("PNG"))), "image/png"));
+}
+async function exportChart(n, copy) {
+  try {
+    const blob = await png(n);
+    if (copy) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        toast("已复制图片，可以直接粘贴");
+        return;
+      } catch {
+        toast("浏览器未允许复制，请使用下载 PNG");
+        return;
+      }
+    }
+    let a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = types[n.t] + "-" + (n.id + 1) + ".png";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    toast("已导出 PNG");
+  } catch (e) {
+    console.error(e);
+    toast("图片导出失败，请重试");
+  }
+}
+
+let many = [],
+  groupNo = 0;
+const chosen = () => (sel === -1 ? many : sel == null ? [] : [sel]);
+const expandGroup = (id) =>
+  get(id)?.group ? g.n.filter((n) => n.group === get(id).group).map((n) => n.id) : [id];
+function choose(ids) {
+  many = [...new Set(ids)].filter((id) => get(id));
+  sel = many.length > 1 ? -1 : (many[0] ?? null);
+  render();
+}
+function extent(a) {
+  let x = Math.min(...a.map((p) => p.x)),
+    y = Math.min(...a.map((p) => p.y));
+  return { x, y, w: Math.max(...a.map((p) => p.x + p.w)) - x, h: Math.max(...a.map((p) => p.y + p.h)) - y };
+}
+function position(r, p = 0) {
+  return (
+    "left:" +
+    (r.x - p) +
+    "px;top:" +
+    (r.y - p) +
+    "px;width:" +
+    (r.w + p * 2) +
+    "px;height:" +
+    (r.h + p * 2) +
+    "px"
+  );
+}
+function groups() {
+  let m = new Map();
+  for (let n of g.n)
+    if (n.group) {
+      if (!m.has(n.group)) m.set(n.group, []);
+      m.get(n.group).push(box(n));
+    }
+  return [...m].filter(([, a]) => a.length > 1);
+}
+function overlay() {
+  $("groupframes").innerHTML = groups()
+    .map(
+      ([k, a]) =>
+        '<div class="groupframe" style="' +
+        position(extent(a), 15) +
+        '"><span data-group="' +
+        k +
+        '">分组 ' +
+        k +
+        "</span></div>",
+    )
+    .join("");
+  let frame = $("selection"),
+    bar = $("batch");
+  frame.hidden = bar.hidden = sel !== -1;
+  if (sel !== -1) return;
+  let a = many.map((id) => box(get(id))),
+    r = extent(a);
+  frame.style.cssText = position(r, 10 / z);
+  if (!frame.children.length)
+    frame.innerHTML = ["nw", "ne", "sw", "se"]
+      .map((c) => '<button title="等比缩放选区" data-bulk="' + c + '" class="grip ' + c + '"></button>')
+      .join("");
+  for (let h of frame.children) h.style.transform = "scale(" + 1 / z + ")";
+  let grouped = a.every((n) => n.group && n.group === a[0].group);
+  let key = many.join(",") + "-" + a.map((n) => n.group).join(",");
+  if (bar.dataset.key !== key) {
+    bar.dataset.key = key;
+    bar.innerHTML =
+      '<span data-move="1" title="拖动选区">' +
+      a.length +
+      " 个节点</span>" +
+      [
+        ["align-horizontal-justify-start", "对齐", "align", "对齐与等间距分布"],
+        ...(!grouped ? [["group", "组合", "group", "Ctrl+G"]] : []),
+        ...(a.some((n) => n.group) ? [["ungroup", "取消组合", "ungroup", "Ctrl+Shift+G"]] : []),
+        ["copy", "复制图片", "copy", "Ctrl+C"],
+        ["download", "导出 PNG", "png", "Ctrl+Shift+E"],
+      ]
+        .map(
+          ([i, t, k, h]) =>
+            '<button data-task="' +
+            k +
+            '" title="' +
+            t +
+            " · " +
+            h +
+            '" class="' +
+            (k === "png" ? "black" : "") +
+            '">' +
+            I(i) +
+            '<b style="font-weight:500">' +
+            t +
+            "</b></button>",
+        )
+        .join("");
+  }
+  let left = X + (r.x + r.w / 2) * z - bar.offsetWidth / 2,
+    top = Y + r.y * z - 69;
+  bar.style.left = clamp(left, 5, board.clientWidth - bar.offsetWidth - 5) + "px";
+  bar.style.top = clamp(top < 5 ? Y + (r.y + r.h) * z + 20 : top, 6, board.clientHeight - 56) + "px";
+}
+function bulk(task) {
+  if (sel !== -1) return;
+  if (task === "png" || task === "copy") return exportSet(task === "copy");
+  save();
+  if (task === "delete") {
+    g.n = g.n.filter((n) => !many.includes(n.id));
+    g.e = g.e.filter((e) => !e.some((id) => many.includes(id)));
+    choose([]);
+    return;
+  }
+  let k = task === "group" ? ++groupNo : 0;
+  for (let id of many) {
+    if (task === "group") get(id).group = k;
+    else delete get(id).group;
+  }
+  render();
+  toast(task === "group" ? "已组合 · 点击任一成员即可选择整组" : "已取消组合");
+}
+$("batch").onclick = (e) => {
+  let b = e.target.closest("[data-task]");
+  if (b) {
+    if (b.dataset.task === "align") layoutMenu(b);
+    else bulk(b.dataset.task);
+  }
+};
+
+const layouts = [
+  ["left", "左对齐", "align-horizontal-justify-start", "x", 0],
+  ["centerX", "水平居中", "align-horizontal-justify-center", "x", 0.5],
+  ["right", "右对齐", "align-horizontal-justify-end", "x", 1],
+  ["top", "顶部对齐", "align-vertical-justify-start", "y", 0],
+  ["centerY", "垂直居中", "align-vertical-justify-center", "y", 0.5],
+  ["bottom", "底部对齐", "align-vertical-justify-end", "y", 1],
+  ["spaceX", "水平等间距分布", "align-horizontal-space-between", "x"],
+  ["spaceY", "垂直等间距分布", "align-vertical-space-between", "y"],
+];
+function layoutItems() {
+  let nodes = many.map((id) => box(get(id))),
+    sets = new Map();
+  for (let n of nodes) {
+    let key = n.group ? "g" + n.group : "n" + n.id;
+    if (!sets.has(key)) sets.set(key, []);
+    sets.get(key).push(n);
+  }
+  let parts = sets.size === 1 ? nodes.map((n) => [n]) : [...sets.values()];
+  return parts.map((members) => ({ ...extent(members), members }));
+}
+function layoutMenu(btn) {
+  let m = $("menu"),
+    b = btn.getBoundingClientRect(),
+    items = layoutItems();
+  m.classList.add("layout");
+  m.replaceChildren();
+  for (let [idx, [key, name, icon]] of layouts.entries()) {
+    if (idx === 0 || idx === 6) {
+      let heading = document.createElement("small");
+      heading.textContent =
+        idx === 0 ? "对齐选区" : items.length < 3 ? "分布 · 至少选择 3 个对象" : "等间距分布";
+      m.append(heading);
+    }
+    let button = document.createElement("button");
+    button.dataset.layout = key;
+    button.innerHTML = I(icon) + name;
+    button.disabled = idx >= 6 && items.length < 3;
+    button.onclick = () => {
+      m.hidden = true;
+      applyLayout(key);
+    };
+    m.append(button);
+  }
+  m.hidden = false;
+  m.style.left = clamp(b.left - 6, 6, innerWidth - m.offsetWidth - 6) + "px";
+  m.style.top =
+    clamp(
+      b.bottom + 8 + m.offsetHeight < innerHeight ? b.bottom + 8 : b.top - 8 - m.offsetHeight,
+      6,
+      innerHeight - m.offsetHeight - 6,
+    ) + "px";
+}
+function applyLayout(key) {
+  if (sel !== -1) return;
+  let [, name, , axis, f] = layouts.find((a) => a[0] === key),
+    dim = axis === "x" ? "w" : "h",
+    items = layoutItems(),
+    r = extent(items);
+  if (f === undefined && items.length < 3) return;
+  save();
+  let move = (item, pos) => {
+    for (let n of item.members) get(n.id)[axis] = n[axis] + pos - item[axis];
+  };
+  if (f !== undefined) {
+    for (let item of items) move(item, r[axis] + (r[dim] - item[dim]) * f);
+  } else {
+    items.sort((a, b) => a[axis] - b[axis] || a[axis === "x" ? "y" : "x"] - b[axis === "x" ? "y" : "x"]);
+    let gap = (r[dim] - items.reduce((sum, item) => sum + item[dim], 0)) / (items.length - 1);
+    if (gap < 0) gap = 32;
+    let pos = r[axis];
+    for (let item of items) {
+      move(item, pos);
+      pos += item[dim] + gap;
+    }
+  }
+  render();
+  let rect = extent(many.map((id) => box(get(id))));
+  if (
+    rect.x * z + X < 0 ||
+    rect.y * z + Y < 0 ||
+    (rect.x + rect.w) * z + X > board.clientWidth ||
+    (rect.y + rect.h) * z + Y > board.clientHeight
+  )
+    fit();
+  toast("已" + name);
+}
+function clearGuides() {
+  $("guides").replaceChildren();
+}
+function magnetic(d, dx, dy, alt) {
+  clearGuides();
+  if (alt || d.corner) return [dx, dy];
+  let base = d.rect || { ...box(d.n), x: d.ox, y: d.oy };
+  if (!d.targets) {
+    let ids = new Set(d.multi ? d.multi.map((p) => p.id) : [d.n.id]);
+    d.targets = g.n.filter((n) => !ids.has(n.id)).map(box);
+    for (let [, members] of groups())
+      if (members.every((p) => !ids.has(p.id))) d.targets.push(extent(members));
+  }
+  let r = { ...base, x: base.x + dx, y: base.y + dy },
+    matches = [];
+  for (let axis of ["x", "y"]) {
+    let dim = axis === "x" ? "w" : "h",
+      best = null;
+    for (let t of d.targets) {
+      for (let [a, b] of [
+        [0, 0],
+        [1, 1],
+        [0.5, 0.5],
+        [0, 1],
+        [1, 0],
+      ]) {
+        let at = t[axis] + b * t[dim],
+          diff = at - (r[axis] + a * r[dim]);
+        if (Math.abs(diff) * z <= 6 && (!best || Math.abs(diff) < Math.abs(best.diff)))
+          best = { axis, t, at, diff, b };
+      }
+    }
+    if (best) {
+      r[axis] += best.diff;
+      matches.push(best);
+    }
+  }
+  let html = "";
+  for (let { axis, at, b } of matches) {
+    let vertical = axis === "x",
+      other = vertical ? "y" : "x",
+      size = vertical ? "h" : "w",
+      dim = vertical ? "w" : "h";
+    let aligned = d.targets.filter((t) =>
+      (b === 0.5 ? [0.5] : [0, 1]).some((k) => Math.abs(t[axis] + k * t[dim] - at) < 0.01),
+    );
+    let all = [r, ...aligned],
+      lo = Math.min(...all.map((t) => t[other])) - 9 / z,
+      hi = Math.max(...all.map((t) => t[other] + t[size])) + 9 / z;
+    let x = vertical ? at : lo,
+      y = vertical ? lo : at,
+      x2 = vertical ? at : hi,
+      y2 = vertical ? hi : at;
+    html +=
+      '<line x1="' +
+      x +
+      '" y1="' +
+      y +
+      '" x2="' +
+      x2 +
+      '" y2="' +
+      y2 +
+      '" ' +
+      (b === 0.5 ? 'stroke-dasharray="5 3"' : "") +
+      '/><circle cx="' +
+      x +
+      '" cy="' +
+      y +
+      '" r="' +
+      3 / z +
+      '"/><circle cx="' +
+      x2 +
+      '" cy="' +
+      y2 +
+      '" r="' +
+      3 / z +
+      '"/>';
+  }
+  $("guides").innerHTML = html;
+  return [r.x - base.x, r.y - base.y];
+}
+function beginMulti(e, corner) {
+  let a = many.map((id) => box(get(id)));
+  drag = { multi: a, rect: extent(a), corner, x: e.clientX, y: e.clientY };
+  e.preventDefault();
+}
+function transformSet(d, dx, dy) {
+  if (!d.moved) save();
+  let r = d.rect,
+    k = 1,
+    ax = 0,
+    ay = 0;
+  if (d.corner) {
+    let left = d.corner.endsWith("w"),
+      up = d.corner.startsWith("n");
+    ax = r.x + (left ? r.w : 0);
+    ay = r.y + (up ? r.h : 0);
+    k = 1 + ((left ? -dx : dx) * r.w + (up ? -dy : dy) * r.h) / (r.w * r.w + r.h * r.h);
+    k = clamp(
+      k,
+      Math.max(...d.multi.map((p) => 0.42 / (p.factor || 1))),
+      Math.min(...d.multi.map((p) => 5 / (p.factor || 1))),
+    );
+    dx = dy = 0;
+  }
+  for (let p of d.multi) {
+    let n = get(p.id);
+    n.x = ax + (p.x - ax) * k + dx;
+    n.y = ay + (p.y - ay) * k + dy;
+    n.factor = (p.factor || 1) * k;
+    Object.assign(el(n.id).style, {
+      left: n.x + "px",
+      top: n.y + "px",
+      transform: "scale(" + n.factor + ")",
+    });
+  }
+  d.moved = true;
+  lines();
+  view();
+}
+function mark(d, e) {
+  let p = point(e),
+    r = {
+      x: Math.min(d.p.x, p.x),
+      y: Math.min(d.p.y, p.y),
+      w: Math.abs(d.p.x - p.x),
+      h: Math.abs(d.p.y - p.y),
+    };
+  $("marquee").hidden = false;
+  $("marquee").style.cssText = position(r);
+  let ids = g.n
+    .map(box)
+    .filter((n) => n.x < r.x + r.w && n.x + n.w > r.x && n.y < r.y + r.h && n.y + n.h > r.y)
+    .flatMap((n) => expandGroup(n.id));
+  d.ids = [...new Set([...d.before, ...ids])];
+  d.moved = true;
+  for (let n of g.n) el(n.id).classList.toggle("picked", d.ids.includes(n.id));
+}
+
+async function exportSet(copy) {
+  let ids = many.slice(),
+    a = ids.map((i) => box(get(i))),
+    r = extent(a);
+  let curves = [];
+  g.e.forEach(([from, to], i) => {
+    if (!ids.includes(from) || !ids.includes(to)) return;
+    let edge = $("edges").querySelector('[data-edge="' + i + '"]'),
+      b = edge.getBBox();
+    curves.push({ x: b.x, y: b.y, w: b.width, h: b.height });
+  });
+  r = extent([...a, ...curves]);
+  let margin = 28,
+    w = r.w + margin * 2,
+    h = r.h + margin * 2,
+    scale = Math.min(3, 8000 / w, 8000 / h, Math.sqrt(28000000 / (w * h)));
+  let out = document.createElement("canvas");
+  out.width = Math.ceil(w * scale);
+  out.height = Math.ceil(h * scale);
+  let c = out.getContext("2d");
+  c.scale(scale, scale);
+  c.fillStyle = "#fff";
+  c.fillRect(0, 0, w, h);
+  c.translate(margin - r.x, margin - r.y);
+  try {
+    for (let [i, [from, to]] of g.e.entries()) {
+      if (!ids.includes(from) || !ids.includes(to)) continue;
+      let d = $("edges")
+        .querySelector('[data-edge="' + i + '"]')
+        .getAttribute("d");
+      c.strokeStyle = "#777";
+      c.lineWidth = 1.6;
+      c.stroke(new Path2D(d));
+    }
+    let cards = a.map((n) => {
+      let root = el(n.id),
+        v = root.querySelector(".graphic svg"),
+        factor = n.factor || 1;
+      let card = { n, factor, width: root.offsetWidth, height: root.offsetHeight };
+      if (v) {
+        let svg = v.cloneNode(true),
+          w = svg.viewBox.baseVal.width,
+          h = svg.viewBox.baseVal.height;
+        svg.setAttribute("width", Math.ceil((card.width - 30) * factor * scale));
+        svg.setAttribute("height", Math.ceil(((card.width - 30) * factor * scale * h) / w));
+        svg.style.fontFamily = "Segoe UI,Microsoft YaHei,sans-serif";
+        card.img = new Image();
+        card.img.src =
+          "data:image/svg+xml;charset=utf-8," +
+          encodeURIComponent(new XMLSerializer().serializeToString(svg));
+        card.ratio = h / w;
+        card.label = [...v.parentElement.childNodes]
+          .filter((t) => t.nodeType === 3)
+          .map((t) => t.textContent)
+          .join("")
+          .trim();
+      }
+      return card;
+    });
+    await Promise.all(cards.filter((t) => t.img).map((t) => t.img.decode()));
+    for (let { n, img, factor, width, height, ratio, label } of cards) {
+      c.save();
+      c.translate(n.x, n.y);
+      c.scale(factor, factor);
+      c.beginPath();
+      c.roundRect(0, 0, width, height, 13);
+      c.fillStyle = "white";
+      c.fill();
+      c.strokeStyle = "#bbb";
+      c.lineWidth = 1;
+      c.stroke();
+      c.clip();
+      c.fillStyle = "#191919";
+      c.font = '600 17px "Microsoft YaHei",sans-serif';
+      c.fillText(types[n.t], 17, 30);
+      c.fillStyle = "#eee";
+      c.fillRect(1, 46, width - 2, 1);
+      c.fillStyle = "#222";
+      c.font = '16px "Microsoft YaHei",sans-serif';
+      if (img) {
+        let size = width - 30;
+        c.drawImage(img, 15, 59, size, size * ratio);
+        if (label) {
+          c.textAlign = "center";
+          c.fillText(label, width / 2, height - 19);
+        }
+      } else {
+        let line = "",
+          y = 76;
+        for (let ch of (n.note || "双击编辑备注") + "\n") {
+          if (ch === "\n" || c.measureText(line + ch).width > width - 30) {
+            c.fillText(line, 15, y);
+            line = "";
+            y += 21;
+          }
+          if (ch !== "\n") line += ch;
+        }
+      }
+      c.restore();
+    }
+    let blob = await new Promise((ok, no) => out.toBlob((b) => (b ? ok(b) : no(Error("png"))), "image/png"));
+    if (copy) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        toast("已将 " + a.length + " 个节点复制为一张图片");
+      } catch {
+        toast("浏览器未允许复制，请使用导出 PNG");
+      }
+      return;
+    }
+    let link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "光学画布-" + a.length + "个节点.png";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    toast("已导出 " + a.length + " 个节点 · " + out.width + " × " + out.height);
+  } catch (err) {
+    console.error(err);
+    toast("导出失败，请缩小选区重试");
+  }
+}
+function render() {
+  if ($("menu").classList.contains("layout")) $("menu").hidden = true;
+  $("nodes").innerHTML = g.n
+    .map(
+      (n) =>
+        '<article id="n' +
+        n.id +
+        '" data-id="' +
+        n.id +
+        '" class="' +
+        (sel === n.id ? "sel " : sel === -1 && many.includes(n.id) ? "picked " : "") +
+        (active(n.t) ? "busy" : "") +
+        '" style="transform:scale(' +
+        (n.factor || 1) +
+        ");left:" +
+        n.x +
+        "px;top:" +
+        n.y +
+        "px;width:" +
+        (n.width || normalWidth(n)) +
+        'px">' +
+        head(n) +
+        body(n) +
+        handles(n) +
+        '<button class="port in" title="输入"></button><button class="port out" title="拖动连线"></button>' +
+        (sel === n.id
+          ? '<div class="tools">' +
+            [
+              ...(n.t === 6 ? [] : [["play", "运行", "run"]]),
+              ["copy", "复制节点", "copy"],
+              ...(n.t === 6
+                ? []
+                : [
+                    ["expand", "放大查看", "preview"],
+                    ["copy-plus", "复制图片 Ctrl+C", "photo"],
+                    ["download", "下载 PNG", "download"],
+                  ]),
+              ["trash-2", "删除", "delete"],
+              ["ellipsis", "更多", "menu"],
+            ]
+              .map(([i, t, a]) => B(i, t, 'data-a="' + a + '"'))
+              .join("") +
+            "</div>" +
+            (n.t === 0
+              ? '<div class="pop"><div class="row"><span class="grow">L2 曲率半径</span><input type="number" id="radius" min="3.5" max="5" step=".001" value="' +
+                g.r.toFixed(3) +
+                '">mm</div><input id="slider" type="range" min="3.5" max="5" step=".001" value="' +
+                g.r +
+                '"></div>'
+              : "")
+          : "") +
+        "</article>",
+    )
+    .join("");
+  if ($("slider")) {
+    let s = $("slider"),
+      r = $("radius");
+    s.onpointerdown = () => save();
+    s.onkeydown = () => save();
+    s.oninput = () => {
+      g.r = +s.value;
+      r.value = g.r.toFixed(3);
+      graphs();
+      lines();
+      view();
+    };
+    r.onchange = () => {
+      save();
+      g.r = +clamp(+r.value, 3.5, 5).toFixed(3);
+      s.value = g.r;
+      r.value = g.r.toFixed(3);
+      graphs();
+      lines();
+      view();
+    };
+  }
+  graphs();
+  lines();
+  view();
+  $("undo").disabled = !u.length;
+  $("redo").disabled = !v.length;
+}
+function graphs() {
+  statusLights();
+  g.n.forEach((n) => (el(n.id).querySelector(".graphic").innerHTML = graphic(n)));
+  if (!$("desk").hidden)
+    $("grid").innerHTML = g.n
+      .map((n) => '<div data-id="' + n.id + '">' + head(n) + body(n) + "</div>")
+      .join("");
+}
+function save() {
+  u.push(JSON.stringify(g));
+  if (u.length > 80) u.shift();
+  v = [];
+  $("undo").disabled = false;
+  $("redo").disabled = true;
+}
+function historyStep(a, b) {
+  if (!a.length) return;
+  b.push(JSON.stringify(g));
+  g = JSON.parse(a.pop());
+  sel = null;
+  render();
+}
+function box(n) {
+  let e = el(n.id);
+  return { ...n, w: e.offsetWidth * (n.factor || 1), h: e.offsetHeight * (n.factor || 1) };
+}
+function bounds() {
+  let a = g.n.map(box);
+  if (!a.length) return [0, 0, 1200, 800];
+  return [
+    Math.min(...a.map((n) => n.x)),
+    Math.min(...a.map((n) => n.y - 65)),
+    Math.max(...a.map((n) => n.x + n.w)),
+    Math.max(...a.map((n) => n.y + n.h + (n.t === 0 ? 120 : 0))),
+  ];
+}
+function lines() {
+  let ss = "";
+  function wire(a, b, idx) {
+    let p = box(get(a)),
+      q = b.id != null ? box(b) : b,
+      x = p.x + p.w,
+      y = p.y + p.h / 2,
+      h = q.y + (q.h || 0) / 2,
+      d = Math.max(58, Math.abs(q.x - x) * 0.45),
+      s = "M" + x + " " + y + " C" + (x + d) + " " + y + " " + (q.x - d) + " " + h + " " + q.x + " " + h;
+    if (q.t === 5 && p.t === 0 && q.x < p.x + p.w) {
+      x = p.x;
+      s =
+        "M" +
+        x +
+        " " +
+        y +
+        " C" +
+        (x - 45) +
+        " " +
+        y +
+        " " +
+        (Math.min(x, q.x) - 45) +
+        " " +
+        h +
+        " " +
+        q.x +
+        " " +
+        h;
+    }
+    ss += path(s, idx == null ? "#356aff" : "#777", 1.6);
+    if (idx != null) {
+      ss +=
+        '<path d="' +
+        s +
+        '" stroke="transparent" stroke-width="14" fill="none" data-edge="' +
+        idx +
+        '" style="cursor:pointer"><title>双击断开连线</title></path>';
+      if (active(q.t))
+        ss +=
+          '<circle r="4" fill="#2059ff" style="filter:drop-shadow(0 0 4px #306aff)"><animateMotion dur="2.4s" repeatCount="indefinite" path="' +
+          s +
+          '"/></circle>';
+    }
+  }
+  g.e.forEach(([a, b], i) => wire(a, get(b), i));
+  if (link) wire(link.id, link.pos);
+  $("edges").innerHTML = ss;
+}
+let mini;
+function view() {
+  overlay();
+  let b = $("board"),
+    w = b.clientWidth,
+    h = b.clientHeight;
+  $("world").style.transform = "translate(" + X + "px," + Y + "px) scale(" + z + ")";
+  b.style.backgroundSize = 18 * z + "px " + 18 * z + "px";
+  b.style.backgroundPosition = X + "px " + Y + "px";
+  $("percent").textContent = Math.round((z / base) * 100) + "%";
+  let [l, t, r, d] = bounds();
+  l = Math.min(l, -X / z);
+  t = Math.min(t, -Y / z);
+  r = Math.max(r, (w - X) / z);
+  d = Math.max(d, (h - Y) / z);
+  let m = Math.min(134 / (r - l), 82 / (d - t)),
+    ox = 72 - ((r + l) * m) / 2,
+    oy = 46 - ((d + t) * m) / 2;
+  mini = { m, ox, oy };
+  let rect = (x, y, w, h, c) =>
+    '<rect rx="2" x="' +
+    (x * m + ox) +
+    '" y="' +
+    (y * m + oy) +
+    '" width="' +
+    w * m +
+    '" height="' +
+    h * m +
+    '" ' +
+    c +
+    "/>";
+  $("map").innerHTML =
+    g.n
+      .map(box)
+      .map((n) => rect(n.x, n.y, n.w, n.h, 'fill="#eee" stroke="' + (n.id === sel ? "#111" : "#bbb") + '"'))
+      .join("") + rect(-X / z, -Y / z, w / z, h / z, 'fill="none" stroke="#aaa"');
+}
+let board = $("board");
+function fit(all = true) {
+  let w = board.clientWidth,
+    h = board.clientHeight;
+  base = Math.min(w / 1228, h / 872);
+  let [l, t, r, b] = bounds();
+  z = all && g.n.length ? Math.min((w - 98) / (r - l + 40), (h - 75) / (b - t + 30), 1.55) : base;
+  X = all ? (w + 64 - z * (r + l)) / 2 : (w - 1228 * z) / 2;
+  Y = all ? (h - 44 - z * (t + b)) / 2 : (h - 872 * z) / 2;
+  view();
+}
+function zoom(q, x = board.clientWidth / 2, y = board.clientHeight / 2) {
+  let a = clamp(z * q, base * 0.18, base * 4);
+  X = x - ((x - X) * a) / z;
+  Y = y - ((y - Y) * a) / z;
+  z = a;
+  view();
+}
+function point(e) {
+  let p = board.getBoundingClientRect();
+  return { x: (e.clientX - p.left - X) / z, y: (e.clientY - p.top - Y) / z };
+}
+function focus(n) {
+  if (!n) return;
+  sel = n.id;
+  z = Math.min(
+    Math.max(base, 1),
+    (board.clientWidth - 120) / box(n).w,
+    (board.clientHeight - 160) / box(n).h,
+  );
+  X = board.clientWidth / 2 - (n.x + box(n).w / 2) * z;
+  Y = board.clientHeight / 2 - (n.y + box(n).h / 2) * z;
+  render();
+}
+function toast(s) {
+  ($("viewer").open ? $("viewer") : document.body).append($("toast"));
+  $("toast").textContent = s;
+  $("toast").hidden = false;
+  clearTimeout(tid);
+  tid = setTimeout(() => ($("toast").hidden = true), 2300);
+}
+function menu(e, items) {
+  let m = $("menu");
+  m.classList.remove("layout");
+  m.replaceChildren();
+  items.forEach(([name, fn]) => {
+    let b = document.createElement("button");
+    b.textContent = name;
+    b.onclick = () => {
+      m.hidden = true;
+      fn();
+    };
+    m.append(b);
+  });
+  m.hidden = false;
+  m.style.left = clamp(e.clientX, 6, innerWidth - m.offsetWidth - 8) + "px";
+  m.style.top = clamp(e.clientY, 6, innerHeight - m.offsetHeight - 8) + "px";
+}
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest("#menu")) $("menu").hidden = true;
+});
+function add(t, p, copy) {
+  save();
+  let n = {
+    ...copy,
+    t,
+    x: p ? p.x : (board.clientWidth / 2 - X) / z - 130,
+    y: p ? p.y : (board.clientHeight / 2 - Y) / z - 80,
+    id: uid++,
+  };
+  delete n.group;
+  g.n.push(n);
+  sel = n.id;
+  render();
+  if (t === 6 && !copy) edit(n);
+}
+function edit(n) {
+  let s = prompt("输入备注", n.note || "");
+  if (s != null) {
+    save();
+    n.note = s;
+    render();
+  }
+}
+function action(a, id, e) {
+  let n = get(id);
+  if (!n) return;
+  if (a === "preview") preview(n);
+  if (a === "photo" || a === "download") exportChart(n, a === "photo");
+  if (a === "delete") {
+    save();
+    g.n = g.n.filter((i) => i !== n);
+    g.e = g.e.filter((i) => !i.includes(id));
+    sel = null;
+    render();
+  }
+  if (a === "copy") add(n.t, { x: n.x + 45, y: n.y + 65 }, n);
+  if (a === "run" && kinds[n.t]) run(kinds[n.t]);
+  if (a === "menu")
+    menu(e, [
+      ...(n.t === 6
+        ? []
+        : [
+            ["放大查看", () => preview(n)],
+            ["复制图片", () => exportChart(n, true)],
+            ["下载 PNG", () => exportChart(n, false)],
+          ]),
+      ["恢复默认尺寸", () => resetSize(n)],
+      ["定位节点", () => focus(n)],
+      ["复制节点", () => action("copy", id)],
+      [
+        "断开全部连线",
+        () => {
+          save();
+          g.e = g.e.filter((i) => !i.includes(id));
+          render();
+        },
+      ],
+      ["删除节点", () => action("delete", id)],
+    ]);
+}
+function selectTool(i) {
+  mode = i;
+  board.classList.toggle("hand", !!i);
+  [...$("rail").children].forEach((b, j) => b.classList.toggle("black", j === i));
+}
+$("rail").innerHTML = [
+  ["mouse-pointer-2", "选择 / 框选 V · Shift 加选 · 空格平移"],
+  ["hand", "平移 H"],
+  ["plus", "添加节点"],
+  ["workflow", "自动整理"],
+  ["type", "添加备注"],
+  ["layers", "节点列表"],
+]
+  .map((a) => B(...a))
+  .join("");
+selectTool(0);
+[...$("rail").children].forEach(
+  (b, i) =>
+    (b.onclick = (e) => {
+      if (i < 2) selectTool(i);
+      if (i === 2)
+        menu(
+          e,
+          types.map((s, t) => [s, () => add(t)]),
+        );
+      if (i === 3) arrange();
+      if (i === 4) add(6);
+      if (i === 5)
+        menu(
+          e,
+          g.n.length
+            ? g.n.map((n) => [types[n.t] + " · " + (n.id + 1), () => focus(n)])
+            : [["添加光学系统", () => add(0)]],
+        );
+    }),
+);
+board.onwheel = (e) => {
+  if (e.target.closest("#desk,#menu")) return;
+  e.preventDefault();
+  zoom(Math.exp(-e.deltaY * 0.0014), e.clientX, e.clientY - board.getBoundingClientRect().top);
+};
+board.onpointerdown = (e) => {
+  if (e.button === 2) return;
+  if (e.target.dataset.bulk || e.target.dataset.move) {
+    beginMulti(e, e.target.dataset.bulk);
+    return;
+  }
+  if (e.target.closest("#batch")) return;
+  if (e.target.dataset.group) {
+    choose(g.n.filter((n) => n.group === +e.target.dataset.group).map((n) => n.id));
+    beginMulti(e);
+    return;
+  }
+  if (e.target.closest(".panel,#desk,#map,.pop,.tools") || e.button === 2) return;
+  let a = e.target.closest("article"),
+    n = a && get(+a.dataset.id);
+  if (n && !mode && !space && e.button === 0 && !e.target.closest("button,input,.pop")) {
+    let ids = expandGroup(n.id);
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      let old = chosen();
+      choose(old.includes(n.id) ? old.filter((i) => !ids.includes(i)) : [...old, ...ids]);
+      return;
+    }
+    if (sel === -1 && many.includes(n.id)) {
+      beginMulti(e);
+      return;
+    }
+    if (ids.length > 1) {
+      choose(ids);
+      beginMulti(e);
+      return;
+    }
+  }
+  if (e.target.dataset.corner) {
+    let corner = e.target.dataset.corner;
+    drag = {
+      n,
+      x: e.clientX,
+      y: e.clientY,
+      ox: n.x,
+      oy: n.y,
+      corner,
+      w: a.offsetWidth,
+      h: a.offsetHeight,
+      ratio: n.t === 6 ? 0 : (a.offsetHeight - 72) / (a.offsetWidth - 30),
+    };
+    if (sel !== n.id) {
+      sel = n.id;
+      render();
+    }
+    e.preventDefault();
+    return;
+  }
+  if (e.target.closest(".port")) {
+    link = { id: n.id, pos: point(e) };
+    return;
+  }
+  if (e.target.closest("button")) return;
+  let pan = space || mode || e.button === 1;
+  if (!pan && !n && e.target.dataset.edge == null) {
+    let before = e.shiftKey ? chosen() : [];
+    drag = { marquee: true, before, x: e.clientX, y: e.clientY, p: point(e) };
+    board.classList.add("boxing");
+    return;
+  }
+  if (!pan && sel !== (n ? n.id : null) && !e.target.dataset.edge) {
+    sel = n ? n.id : null;
+    render();
+  }
+  drag = { x: e.clientX, y: e.clientY, n: pan ? null : n, X, Y, ox: n?.x, oy: n?.y };
+  board.classList.add("moving");
+};
+window.onpointermove = (e) => {
+  if (link) {
+    link.pos = point(e);
+    lines();
+    return;
+  }
+  if (!drag) return;
+  let d = drag,
+    dx = e.clientX - d.x,
+    dy = e.clientY - d.y;
+  if (!d.moved && Math.hypot(dx, dy) < 3) return;
+  if (d.multi) {
+    transformSet(d, ...magnetic(d, dx / z, dy / z, e.altKey));
+    return;
+  }
+  if (d.marquee) {
+    mark(d, e);
+    return;
+  }
+  if (d.n) {
+    if (!d.moved) save();
+    if (d.corner) {
+      let west = d.corner.endsWith("w"),
+        north = d.corner.startsWith("n");
+      let delta =
+        ((west ? -dx : dx) + d.ratio * (north ? -dy : dy)) /
+        (z * (d.n.factor || 1) * (1 + d.ratio * d.ratio));
+      let w = clamp(Math.round(d.w + delta), 220, 1800);
+      d.n.width = w;
+      let card = el(d.n.id);
+      card.style.width = w + "px";
+      d.n.x = d.ox + (west ? (d.w - w) * (d.n.factor || 1) : 0);
+      d.n.y = d.oy + (north ? (d.h - card.offsetHeight) * (d.n.factor || 1) : 0);
+    } else {
+      let [mx, my] = magnetic(d, dx / z, dy / z, e.altKey);
+      d.n.x = d.ox + mx;
+      d.n.y = d.oy + my;
+    }
+    let s = el(d.n.id).style;
+    s.left = d.n.x + "px";
+    s.top = d.n.y + "px";
+    lines();
+  } else {
+    X = d.X + dx;
+    Y = d.Y + dy;
+  }
+  d.moved = true;
+  view();
+};
+window.onpointerup = (e) => {
+  clearGuides();
+  if (drag?.marquee) {
+    $("marquee").hidden = true;
+    board.classList.remove("boxing");
+    choose(drag.ids || drag.before);
+  }
+  drag = null;
+  board.classList.remove("moving");
+  if (link) {
+    let a = e.target.closest("article"),
+      id = a ? +a.dataset.id : null;
+    if (a && id !== link.id && !g.e.some((i) => i.includes(id) && i.includes(link.id))) {
+      save();
+      g.e.push([link.id, id]);
+      toast("已连接节点");
+    }
+    link = null;
+    lines();
+  }
+};
+board.onclick = (e) => {
+  let b = e.target.closest("[data-a]");
+  if (b) action(b.dataset.a, +b.closest("article").dataset.id, e);
+};
+board.ondblclick = (e) => {
+  if (e.target.dataset.corner) {
+    resetSize(get(+e.target.closest("article").dataset.id));
+    return;
+  }
+  if (e.target.closest("button,input,.panel,.pop,#desk")) return;
+  let a = e.target.closest("article");
+  if (e.target.dataset.edge != null) {
+    save();
+    g.e.splice(+e.target.dataset.edge, 1);
+    lines();
+  } else if (a) {
+    let n = get(+a.dataset.id);
+    n.t === 6 ? edit(n) : preview(n);
+  } else if (e.target === board)
+    menu(
+      e,
+      types.map((s, t) => [s, () => add(t, point(e))]),
+    );
+};
+board.oncontextmenu = (e) => {
+  e.preventDefault();
+  if (sel === -1 && many.includes(+e.target.closest("article")?.dataset.id)) {
+    menu(e, [
+      ["组合", () => bulk("group")],
+      ["取消组合", () => bulk("ungroup")],
+      ["复制为一张图片", () => bulk("copy")],
+      ["导出为一张 PNG", () => bulk("png")],
+    ]);
+    return;
+  }
+  let a = e.target.closest("article");
+  if (a) action("menu", +a.dataset.id, e);
+  else
+    menu(
+      e,
+      types.map((s, t) => ["添加" + s, () => add(t, point(e))]),
+    );
+};
+$("map").onclick = (e) => {
+  let { ox, oy, m } = mini;
+  X = board.clientWidth / 2 - ((e.clientX - $("map").getBoundingClientRect().left - ox) * z) / m;
+  Y = board.clientHeight / 2 - ((e.clientY - $("map").getBoundingClientRect().top - oy) * z) / m;
+  view();
+};
+function arrange() {
+  if (groups().length) {
+    save();
+    let x = 125,
+      y = 100,
+      h = 0,
+      seen = new Set();
+    for (let n of g.n) {
+      if (seen.has(n.id)) continue;
+      let a = expandGroup(n.id).map((i) => box(get(i))),
+        r = extent(a);
+      if (x > 125 && x + r.w > 1550) {
+        x = 125;
+        y += h + 140;
+        h = 0;
+      }
+      for (let p of a) {
+        seen.add(p.id);
+        get(p.id).x = p.x + x - r.x;
+        get(p.id).y = p.y + y - r.y;
+      }
+      x += r.w + 100;
+      h = Math.max(h, r.h);
+    }
+    render();
+    fit();
+    return;
+  }
+  save();
+  if (g.n.some((n) => n.width || n.factor)) {
+    let x = 125,
+      y = 90,
+      h = 0;
+    for (const n of g.n) {
+      let b = box(n);
+      if (x > 125 && x + b.w > 1450) {
+        x = 125;
+        y += h + 115;
+        h = 0;
+      }
+      n.x = x;
+      n.y = y;
+      x += b.w + 96;
+      h = Math.max(h, b.h + (n.t === 0 ? 116 : 0));
+    }
+    render();
+    fit();
+    return;
+  }
+  let count = {};
+  g.n.forEach((n) => {
+    let j = count[n.t] || 0;
+    count[n.t] = j + 1;
+    let src = JSON.parse(original).n[n.t];
+    n.x = src ? src.x : 130 + 350 * (j % 3);
+    n.y = src ? src.y + j * 875 : 890 + 250 * Math.floor(j / 3);
+  });
+  render();
+  fit();
+}
+$("arrange").onclick = arrange;
+$("minus").onclick = () => zoom(0.85);
+$("plus").onclick = () => zoom(1 / 0.85);
+$("percent").onclick = () => fit(false);
+$("fit").onclick = () => fit();
+$("undo").onclick = () => historyStep(u, v);
+$("redo").onclick = () => historyStep(v, u);
+function canvas() {
+  $("desk").hidden = true;
+  $("canvastab").className = "tab";
+  $("worktab").className = "";
+}
+$("worktab").onclick = () => {
+  $("desk").hidden = false;
+  $("canvastab").className = "";
+  $("worktab").className = "tab";
+  graphs();
+};
+$("canvastab").onclick = canvas;
+$("grid").onclick = (e) => {
+  let a = e.target.closest("[data-id]");
+  if (a) {
+    canvas();
+    focus(get(+a.dataset.id));
+  }
+};
+let chat = $("chat");
+function msg(text, user = false) {
+  let p = document.createElement("p");
+  p.textContent = text;
+  if (user) p.className = "user";
+  chat.append(p);
+  chat.scrollTop = chat.scrollHeight;
+}
+const status = $("status"),
+  meter = $("bar");
+function refresh() {
+  graphs();
+  lines();
+  view();
+  $("run").innerHTML = job ? I("square") + "取消" : I("play") + "运行仿真";
+  $("run").disabled = !!job && !job.id;
+  for (let b of document.querySelectorAll("#tasks button,#tasks input")) b.disabled = !!job;
+}
+function progressText(text, value = 0) {
+  status.textContent = text;
+  meter.style.width = clamp(100 * value, 0, 100) + "%";
+}
+function summary(d) {
+  if (d.kind === "simulation")
+    return (
+      "L2 " +
+      d.radius.toFixed(3) +
+      " mm · " +
+      d.spot.key_metrics.map((m) => m.label + " " + m.value).join(" · ") +
+      "。总耦合效率 " +
+      percentText(d.total) +
+      "。"
+    );
+  if (d.kind === "scan")
+    return (
+      "扫描 " +
+      d.samples.length +
+      " 个有效采样点。采样峰值 " +
+      percentText(d.best[1]) +
+      "，L2 = " +
+      d.best[0].toFixed(3) +
+      " mm。"
+    );
+  return (
+    "内置数据集 " +
+    d.samples +
+    " 条。测试集 R²：随机森林 " +
+    d.scores[0].toFixed(4) +
+    "，XGBoost " +
+    d.scores[1].toFixed(4) +
+    "。"
+  );
+}
+async function run(kind = "simulation", restored = null) {
+  if (connecting) return toast("正在恢复任务，请稍候");
+  if (job) return toast("已有任务正在运行");
+  if (!sample) return connect();
+  const radius = restored?.radius ?? g.r;
+  const task = restored || { kind, radius };
+  if (kind === "scan" && !restored) {
+    task.lower = +$("low").value;
+    task.upper = +$("high").value;
+    task.points = +$("points").value;
+    if (!(
+      task.lower >= 3.5 &&
+      task.upper <= 5 &&
+      task.lower < task.upper &&
+      Number.isInteger(task.points) &&
+      task.points >= 5 &&
+      task.points <= 41
+    )) {
+      toast("扫描范围 3.5–5 mm，下限小于上限，采样点数 5–41");
+      return;
+    }
+  }
+  const request = snapshot(sample, radius);
+  job = task;
+  refresh();
+  progressText("正在提交" + titles[kind]);
+  try {
+    if (!task.id) {
+      const reply = await submit(task, request);
+      if (!reply.job_id) throw Error("任务编号为空");
+      task.id = reply.job_id;
+    }
+    remember("active", task);
+    $("run").disabled = false;
+    msg(
+      titles[kind] +
+        " · " +
+        task.id +
+        (kind === "training"
+          ? "\n使用内置数据集，与当前镜头参数独立。"
+          : kind === "scan"
+            ? "\n" + task.lower + " – " + task.upper + " mm · " + task.points + " 点"
+            : "\nL2 = " + radius.toFixed(3) + " mm"),
+    );
+    let state;
+    while (true) {
+      state = await api("jobs/" + encodeURIComponent(task.id));
+      let frac = state.progress || 0;
+      progressText(
+        titles[kind] +
+          " · " +
+          (task.cancel ? "取消中" : state.status === "queued" ? "排队中" : Math.round(frac * 100) + "%"),
+        frac,
+      );
+      if (["completed", "cancelled", "failed"].includes(state.status)) break;
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+    remember("active", null);
+    if (state.status !== "completed")
+      throw Error(
+        state.status === "cancelled"
+          ? "任务已取消"
+          : state.error?.message || String(state.error || "计算失败"),
+      );
+    const d = { ...task, ...(await result(task, request, state)) };
+    outputs[kind] = d;
+    remember(kind, task);
+    progressText(titles[kind] + "已完成", 1);
+    msg(summary(d) + (kind !== "training" && g.r !== radius ? "\n当前半径已改变，请重新运行。" : ""));
+    toast(titles[kind] + "已完成");
+  } catch (err) {
+    progressText("未完成 · " + titles[kind]);
+    msg(err.message + "\n" + (task.id ? "任务 " + task.id : "请检查本地服务或参数。"));
+    toast(err.message);
+  } finally {
+    job = null;
+    refresh();
+  }
+}
+function remember(key, task) {
+  try {
+    if (task) localStorage.setItem("canvas.v1." + key, JSON.stringify(task));
+    else localStorage.removeItem("canvas.v1." + key);
+  } catch {}
+}
+function last(key) {
+  try {
+    return JSON.parse(localStorage.getItem("canvas.v1." + key));
+  } catch {
+    return null;
+  }
+}
+async function connect() {
+  if (connecting) return;
+  connecting = true;
+  $("run").disabled = true;
+  try {
+    sample = await loadProject();
+    const activeTask = last("active");
+    g.r =
+      activeTask?.radius ??
+      last("simulation")?.radius ??
+      last("scan")?.radius ??
+      sample.project.surfaces[2].radius_mm;
+    const range = activeTask?.kind === "scan" ? activeTask : last("scan");
+    if (range) {
+      $("low").value = range.lower;
+      $("high").value = range.upper;
+      $("points").value = range.points;
+    }
+    $("connection").textContent = "本地光学引擎";
+    progressText("已连接 · 780 nm 四透镜");
+    msg("选择「运行仿真」计算当前镜头。扫描使用下方设定的区间，联合训练使用独立的内置样本。");
+    render();
+    for (let kind of Object.keys(titles)) {
+      let task = last(kind);
+      if (!task?.id) continue;
+      try {
+        let state = await api("jobs/" + encodeURIComponent(task.id));
+        if (state.status === "completed") {
+          outputs[kind] = { ...task, ...(await result(task, snapshot(sample, task.radius), state)) };
+          msg("已恢复 · " + summary(outputs[kind]));
+        }
+      } catch {
+        remember(kind, null);
+      }
+    }
+    refresh();
+    connecting = false;
+    if (activeTask?.id && Object.hasOwn(titles, activeTask.kind)) await run(activeTask.kind, activeTask);
+  } catch (err) {
+    connecting = false;
+    msg("无法连接：" + err.message);
+    progressText("连接失败，点击运行重试");
+    $("run").disabled = false;
+  }
+}
+$("run").onclick = async () => {
+  if (!job) return run();
+  let task = job;
+  if (!task.id || task.cancel) return;
+  try {
+    task.cancel = true;
+    await api("jobs/" + encodeURIComponent(task.id) + "/cancel", {});
+  } catch (err) {
+    task.cancel = false;
+    toast(err.message);
+  }
+};
+$("scan").onclick = () => run("scan");
+$("train").onclick = () => run("training");
+function send(s) {
+  s = s.trim();
+  if (!s) return;
+  $("promptBox").value = "";
+  msg(s, true);
+  canvas();
+  let match = s.match(/(?:半径|改为|设为|调整到)[^0-9-]*(-?\d+(?:\.\d+)?)/);
+  if (match) {
+    let r = +match[1];
+    if (r < 3.5 || r > 5) return msg("示例半径范围是 3.5–5 mm。");
+    save();
+    g.r = +r.toFixed(3);
+    sel = g.n.find((n) => !n.t)?.id;
+    render();
+    msg("已更改半径，运行仿真后更新结果。");
+  } else if (/整理|排版/.test(s)) arrange();
+  else if (/扫描/.test(s)) run("scan");
+  else if (/训练/.test(s)) run("training");
+  else if (/仿真|运行/.test(s)) run();
+  else msg("本地指令支持运行仿真、扫描 L2、联合训练、半径改为 4.1 mm、整理画布。");
+}
+$("send").onclick = () => send($("promptBox").value);
+$("promptBox").onkeydown = (e) => {
+  if (!e.isComposing && e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    $("send").click();
+  }
+};
+$("fresh").onclick = () => {
+  chat.replaceChildren();
+  $("promptBox").focus();
+};
+$("commands").onclick = (e) =>
+  menu(
+    e,
+    ["运行仿真", "扫描 L2", "联合训练", "半径改为 4.1 mm", "整理画布"].map((s) => [s, () => send(s)]),
+  );
+
+$("more").onclick = (e) =>
+  menu(e, [
+    [
+      "操作提示",
+      () =>
+        msg(
+          "拖动节点四角缩放，双击图表放大，Ctrl+C 复制图片。滚轮缩放，拖动空白处框选，Shift 加选，按住空格拖动平移。多选后点击「对齐」排列节点。拖动自动吸附，按住 Alt 暂停。Ctrl+G 组合，Ctrl+Shift+G 取消组合。拖动圆点到另一节点即可连线，双击连线断开。F 查看全部，Ctrl+Z 撤销。",
+        ),
+    ],
+    ["收起助手", () => $("toggle").click()],
+    [
+      "恢复示例画布",
+      () => {
+        save();
+        g = JSON.parse(original);
+        sel = 0;
+        canvas();
+        render();
+        fit(false);
+      },
+    ],
+  ]);
+$("toggle").onclick = () => {
+  $("side").hidden = !$("side").hidden;
+  fit(false);
+};
+window.onresize = () => fit(false);
+window.onkeydown = (e) => {
+  if ($("viewer").open) return;
+  if (e.key === "Escape" && !$("menu").hidden) {
+    $("menu").hidden = true;
+    return;
+  }
+  if (e.key === "Alt" && drag) {
+    e.preventDefault();
+    clearGuides();
+  }
+  if (!/INPUT|TEXTAREA/.test(e.target.tagName) && $("desk").hidden) {
+    let key = e.key.toLowerCase(),
+      ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && key === "a" && !window.getSelection().toString()) {
+      e.preventDefault();
+      choose(g.n.map((n) => n.id));
+      return;
+    }
+    if (sel === -1) {
+      if (ctrl && key === "g") {
+        e.preventDefault();
+        bulk(e.shiftKey ? "ungroup" : "group");
+        return;
+      }
+      if (ctrl && (key === "c" || (key === "e" && e.shiftKey)) && !window.getSelection().toString()) {
+        e.preventDefault();
+        bulk(key === "c" ? "copy" : "png");
+        return;
+      }
+      if (key === "delete" || key === "backspace") {
+        e.preventDefault();
+        bulk("delete");
+        return;
+      }
+    }
+  }
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === "c" &&
+    !/INPUT|TEXTAREA/.test(e.target.tagName) &&
+    !window.getSelection().toString() &&
+    get(sel) &&
+    get(sel).t !== 6
+  ) {
+    e.preventDefault();
+    exportChart(get(sel), true);
+    return;
+  }
+  if (/INPUT|TEXTAREA/.test(e.target.tagName)) return;
+  let k = e.key.toLowerCase();
+  if (k === "escape") {
+    sel = null;
+    $("menu").hidden = true;
+    canvas();
+    render();
+  }
+  if (k === " ") space = true;
+  if (k === "h" || k === "v") selectTool(k === "h" ? 1 : 0);
+  if (k === "f") fit();
+  if (k === "delete" || k === "backspace") action("delete", sel);
+  if (e.ctrlKey || e.metaKey) {
+    if (["z", "y", "d"].includes(k)) e.preventDefault();
+    if (k === "z" && !e.shiftKey) $("undo").click();
+    if (k === "y" || (k === "z" && e.shiftKey)) $("redo").click();
+    if (k === "d") action("copy", sel);
+  }
+};
+window.onkeyup = (e) => {
+  if (e.key === " ") space = false;
+};
+window.onpointercancel = () => window.onblur();
+window.onblur = () => {
+  clearGuides();
+  $("marquee").hidden = true;
+  board.classList.remove("boxing", "moving");
+  space = false;
+  drag = null;
+  link = null;
+  lines();
+};
+$("side").hidden = innerWidth < 800;
+render();
+fit(false);
+connect();

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><link
+    rel="icon"
+    href="data:,"
+  /><title>Optical ML · 无限画布</title
+  ><link href="canvas.css" rel="stylesheet" />
+  <header>
+    <i>aperture</i><b>Optical ML</b><em>/</em
+    ><input id="project" value="780 nm 四透镜系统" aria-label="项目名称" />
+    <nav><button id="worktab">工作台</button><button id="canvastab" class="tab">无限画布</button></nav>
+    <div class="grow"></div>
+    <button id="undo" title="撤销 Ctrl+Z"><i>undo-2</i></button
+    ><button id="redo" title="重做 Ctrl+Y"><i>redo-2</i></button
+    ><button id="arrange"><i>layout-grid</i><span>自动整理</span></button
+    ><button id="run" class="black" style="padding: 8px 18px"><i>play</i>运行</button
+    ><button id="toggle" title="显示或隐藏助手"><i>panel-right</i></button>
+  </header>
+  <main>
+    <section id="board">
+      <div id="world">
+        <div id="groupframes"></div>
+        <svg id="edges"></svg>
+        <div id="nodes"></div>
+        <div id="selection" hidden></div>
+        <div id="marquee" hidden></div>
+        <svg id="guides" aria-hidden="true"></svg>
+      </div>
+      <div id="batch" class="panel" hidden></div>
+      <div class="panel" id="rail"></div>
+      <svg id="map" viewBox="0 0 144 92"></svg>
+      <div class="panel" id="zoom">
+        <button id="minus" title="缩小"><i>minus</i></button
+        ><button id="percent" title="恢复默认视图"></button><button id="plus" title="放大"><i>plus</i></button
+        ><button id="fit" title="查看全部 F"><i>maximize</i></button>
+      </div>
+      <section id="desk" hidden>
+        <h2>实验工作台</h2>
+        <p>选择结果，在画布中定位</p>
+        <div id="grid"></div>
+      </section>
+    </section>
+    <aside id="side">
+      <div class="row">
+        <strong class="grow">光学计算</strong><button id="fresh" title="新对话"><i>square-pen</i></button
+        ><button id="more" title="更多"><i>ellipsis</i></button>
+      </div>
+      <div id="chat"></div>
+      <section id="tasks">
+        <div id="status">正在连接…</div>
+        <div class="meter"><div id="bar"></div></div>
+        <div class="row"><b class="grow">L2 前表面扫描</b><small>耦合效率</small></div>
+        <div class="ranges">
+          <label>起点 mm<input id="low" type="number" min="3.5" max="5" step="0.001" value="3.938" /></label
+          ><label>终点 mm<input id="high" type="number" min="3.5" max="5" step="0.001" value="4.238" /></label
+          ><label>采样点<input id="points" type="number" min="5" max="41" value="7" /></label>
+        </div>
+        <div class="row">
+          <button class="black grow" id="scan">扫描 L2</button
+          ><button id="train" class="grow" title="内置数据集 · 随机森林与 XGBoost">联合训练</button>
+        </div>
+      </section>
+      <footer>
+        <textarea id="promptBox" placeholder="本地指令，如「扫描 L2」" aria-label="模拟助手指令"></textarea>
+        <div class="row">
+          <button id="commands" title="快捷指令"><i>plus</i></button
+          ><small><span id="connection">连接中</span></small>
+          <div class="grow"></div>
+          <button id="send" class="black" title="发送"><i>arrow-up</i></button>
+        </div>
+      </footer>
+    </aside>
+  </main>
+  <div id="menu" class="panel" hidden></div>
+  <div id="toast" hidden></div>
+  <dialog id="viewer">
+    <div class="head">
+      <span class="grow" id="chartTitle"></span><button id="imageCopy">复制图片</button
+      ><button id="imageSave">下载 PNG</button><button id="closeView" title="关闭 Esc"><i>x</i></button>
+    </div>
+    <div class="graphic" id="largeChart"></div>
+  </dialog>
+  <script type="module" src="canvas.js"></script>
+</html>
