@@ -236,7 +236,7 @@ function graphic(n) {
         ["耦合效率", d.eff, percentText(d.eff)],
         ["总耦合效率", d.total, percentText(d.total)],
       ],
-      "L2 = " + d.radius.toFixed(3) + " mm",
+      "L2 = " + d.radius.toFixed(3) + " mm" + (d.trace ? " · " + d.trace : ""),
     );
   if (n.t === 5)
     return bars(
@@ -1530,7 +1530,8 @@ function summary(d) {
       d.spot.key_metrics.map((m) => m.label + " " + m.value).join(" · ") +
       "。总耦合效率 " +
       percentText(d.total) +
-      "。"
+      "。" +
+      (d.trace ? "追迹引擎 · " + d.trace : "")
     );
   if (d.kind === "scan")
     return (
@@ -1693,7 +1694,10 @@ async function connect() {
           records.set(id, { ...task, ...input(g, id, outputs) });
       }
     }
-    $("connection").textContent = "本地光学引擎";
+    const runtime = await fetch("/canvas-runtime")
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    $("connection").textContent = runtime?.native_loaded ? "C++ 内核已加载" : "本地光学引擎";
     progressText("已连接 · " + g.n.filter((n) => n.t === 0).length + " 个系统");
     msg(
       "选择光学系统运行整条分支，或选中下游节点只运行它所需的上游。将扫描输出连接到仿真，可用采样峰值半径验证。",

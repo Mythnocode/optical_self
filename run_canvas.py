@@ -1,25 +1,47 @@
-"""Run the canvas and the existing optical API together on localhost."""
+"""Serve the canvas and one isolated optical API on loopback."""
 import os
 from pathlib import Path
 import socket
+import sys
 
 ROOT = Path(__file__).resolve().parent
+RUNTIME = ROOT / ".canvas-runtime"
 
 
 def main():
+    accelerated = (RUNTIME / "manifest.json").is_file()
+    engine = RUNTIME if accelerated else ROOT
+    port = 8017 if accelerated else 8016
+    os.chdir(engine)
+    sys.path.insert(0, str(engine))
+    os.environ["OPTICAL_BACKEND_PORT"] = str(port)
+    if accelerated:
+        # Never share job recovery or cached results with the original service.
+        os.environ["USER_DATA_DIR"] = str(ROOT / "user_data" / "canvas-native")
+        os.environ["OPTICAL_NATIVE_DLL"] = str(engine / "native/build/optical_native.dll")
+        os.environ["OPTICAL_NATIVE"] = "1"
+        from backend.optical_ml_app.import_safety import sanitize_stdlib_shadowing_paths
+
+        sanitize_stdlib_shadowing_paths()
+    else:
+        os.environ.setdefault("USER_DATA_DIR", str(ROOT / "user_data" / "canvas"))
+
     import uvicorn
     from fastapi.responses import FileResponse, RedirectResponse
     from fastapi.staticfiles import StaticFiles
 
-    os.chdir(ROOT)
-    os.environ.setdefault("USER_DATA_DIR", str(ROOT / "user_data" / "canvas"))
     with socket.socket() as listener:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        listener.bind(("127.0.0.1", 8016))
+        listener.bind(("127.0.0.1", port))
         listener.listen(128)
 
-        # Import only in the parent after reserving the port, as in run_backend.
+        # Spawned workers inherit the import path and DLL setting, not the app.
+        if accelerated:
+            from optical_core.physics.geometric.solvers.native_trace import native_available
+
+            if not native_available():
+                raise RuntimeError("The copied optical native library failed to load.")
         from backend.optical_ml_app.main import app
 
         @app.get("/", include_in_schema=False)
@@ -30,8 +52,13 @@ def main():
         def project():
             return FileResponse(ROOT / "frontend_web/src/domain/default-simulation.json")
 
+        @app.get("/canvas-runtime", include_in_schema=False)
+        def runtime():
+            return {"copied_backend": accelerated, "native_loaded": accelerated}
+
         app.mount("/canvas", StaticFiles(directory=ROOT / "frontend_canvas", html=True))
-        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8016))
+        print(f"Canvas http://127.0.0.1:{port}/canvas/  backend={engine}", flush=True)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port))
         server.run(sockets=[listener])
 
 

@@ -33,16 +33,20 @@ test("scan prepares an L2 job and ignores missing samples when choosing the peak
 });
 test("simulation keeps coupling and total coupling distinct", async (t) => {
   t.mock.method(globalThis, "fetch", async (_, options) =>
-    Response.json({
-      data: {
-        plot: JSON.parse(options.body).kind === "spot" ? { x: [0], y: [0], key_metrics: [] } : { rays: [{}] },
-      },
-    }),
+    options.method === "GET"
+      ? Response.json({ data: { metadata: { trace_backends: ["cpp_native"] } } })
+      : Response.json({
+          data: {
+            plot:
+              JSON.parse(options.body).kind === "spot" ? { x: [0], y: [0], key_metrics: [] } : { rays: [{}] },
+          },
+        }),
   );
   const state = { metrics: { coupling_efficiency: 0.95, total_coupling_efficiency: 0.91 } };
   const out = await result({ kind: "simulation", id: "sim" }, sample, state);
   assert.equal(out.eff, 0.95);
   assert.equal(out.total, 0.91);
+  assert.equal(out.trace, "C++");
   assert.doesNotMatch(spots(out.spot), /NaN|Infinity/);
   await assert.rejects(result({ kind: "simulation", id: "sim" }, sample, {}), /完整/);
 });

@@ -34,7 +34,7 @@ export async function submit(task, request) {
       (d) =>
         d.status === "ready" &&
         d.dataset_layout === "tabular" &&
-        d.dataset_name === "内置演示·780 nm 四透镜八变量耦合",
+        ["内置·780 nm 四透镜（1185 样本）", "内置演示·780 nm 四透镜八变量耦合"].includes(d.dataset_name),
     );
     if (!data) throw Error("找不到内置四透镜训练数据集，请检查后端演示数据。");
     task.samples = data.sample_count;
@@ -72,7 +72,21 @@ export async function result(task, request, status) {
       !Number.isFinite(m?.coupling_efficiency)
     )
       throw Error("后端未返回完整光路、点列或效率指标。");
-    return { ray: ray.plot, spot: spot.plot, total: m.total_coupling_efficiency, eff: m.coupling_efficiency };
+    // The loaded DLL can fall back on individual optical systems.
+    const summary = await api("jobs/" + id + "/result-summary").catch(() => null);
+    const backends = summary?.metadata?.trace_backends;
+    const trace = Array.isArray(backends)
+      ? backends
+          .map((k) => (k === "cpp_native" ? "C++" : k === "python_full" ? "Python" : String(k)))
+          .join(" / ")
+      : "";
+    return {
+      trace,
+      ray: ray.plot,
+      spot: spot.plot,
+      total: m.total_coupling_efficiency,
+      eff: m.coupling_efficiency,
+    };
   }
   const data = await api("jobs/" + id + "/result");
   if (task.kind === "training") {

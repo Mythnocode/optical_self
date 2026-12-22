@@ -1,12 +1,23 @@
 # Optical ML 无限画布
 
-在仓库根目录使用已安装后端依赖的 Python 3.12 环境运行以下命令。依赖清单见 [requirements.txt](../requirements/requirements.txt)。
+在仓库根目录使用已安装后端依赖的 Python 3.12 环境运行。原版依赖见 [requirements.txt](../requirements/requirements.txt)。
 
-```sh
+## 本地 C++ 加速后端
+
+如果有独立的 optical_public 工作区，可在 Windows 下一次性复制该工作区的后端。将下面的路径换成本机目录，源项目需要已有与系统兼容的 `native/build/optical_native.dll`。
+
+```powershell
+python import_canvas_runtime.py "D:\path\to\optical_public"
 python run_canvas.py
 ```
 
-打开 [本机画布](http://127.0.0.1:8016/canvas/)。服务仅绑定本机，直接提供静态资源和现有 FastAPI 接口，无需 npm 构建。终端按 Ctrl+C 停止。默认任务目录为 `user_data/canvas`，可通过 `USER_DATA_DIR` 指定单独目录。不要让两个后端进程共享任务目录。原有 Electron 入口和 8000 端口保持不变。
+导入器读取白名单目录中的 Git 跟踪文件及指定 DLL，按 SHA-256 校验，存入当前仓库的 `.canvas-runtime`。已有副本时拒绝覆盖。无需在源目录运行服务。副本不随仓库提交，不复制源项目的虚拟环境或任务目录。请使用满足副本依赖的 Python 环境。
+
+启动器检测到副本时使用 [本机加速画布](http://127.0.0.1:8017/canvas/)，任务目录固定为 `user_data/canvas-native`。导入接口和 DLL 均来自副本。仿真输入仍使用当前画布的示例项目。DLL 加载失败会停止启动。画布下方显示内核加载状态，实际追迹方式以每次仿真结果的 `metadata.trace_backends` 为准；不支持的系统可能回退 Python。训练使用该后端自带的表格数据集。
+
+## 原版后端
+
+没有本地副本时，执行 `python run_canvas.py` 打开 [原版画布](http://127.0.0.1:8016/canvas/)。默认任务目录为 `user_data/canvas`，可通过 `USER_DATA_DIR` 指定独立目录。两个端口各自保存浏览器画布和任务记录，不会自动同步。两种模式均仅绑定本机，无需 npm 构建。在终端按 Ctrl+C 停止。
 
 ## 连接和运行
 

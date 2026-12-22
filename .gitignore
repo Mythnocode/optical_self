@@ -50,3 +50,6 @@ unity_experiments/**/Logs/
 unity_experiments/**/UserSettings/
 unity_experiments/**/Build/
 unity_experiments/**/Builds/
+
+# Local, separately supplied optical runtime
+/.canvas-runtime/
