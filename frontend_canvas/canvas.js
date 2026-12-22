@@ -9,7 +9,9 @@ import {
   checkEdge,
   checkScan,
   validate,
-  plan,
+  executionPlan,
+  checkData,
+  dataDefaults,
   input,
   read,
   fork,
@@ -21,8 +23,28 @@ const $ = (id) => document.getElementById(id),
   seq = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join(""),
   clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 document.querySelectorAll("i").forEach((i) => (i.outerHTML = I(i.textContent)));
-const types = ["光学系统", "光路仿真", "点列图", "参数扫描", "耦合效率", "模型训练", "文本备注"],
-  sym = ["axis-3d", "scan-line", "chart-scatter", "activity", "chart-no-axes-column", "layers", "type"];
+const types = [
+    "光学系统",
+    "光路仿真",
+    "点列图",
+    "参数扫描",
+    "耦合效率",
+    "模型训练",
+    "文本备注",
+    "数据集生成",
+    "模型预测",
+  ],
+  sym = [
+    "axis-3d",
+    "scan-line",
+    "chart-scatter",
+    "activity",
+    "chart-no-axes-column",
+    "layers",
+    "type",
+    "grid",
+    "activity",
+  ];
 let g = {
     n: [
       [0, 130, 163],
@@ -30,13 +52,24 @@ let g = {
       [2, 904, 135],
       [3, 555, 456],
       [4, 904, 473],
-      [5, 179, 558],
-    ].map(([t, x, y], id) => ({ id, t, x, y, ...(t === 0 ? { r: 4.088 } : t === 3 ? defaults : {}) })),
+      [5, 555, 728],
+      [7, 165, 728],
+      [8, 904, 728],
+    ].map(([t, x, y], id) => ({
+      id,
+      t,
+      x,
+      y,
+      ...(t === 0 ? { r: 4.088 } : t === 3 ? defaults : t === 7 ? dataDefaults : {}),
+    })),
     e: [
       [0, 1],
       [1, 2],
       [0, 3],
       [1, 4],
+      [0, 6],
+      [6, 5],
+      [5, 7],
     ],
   },
   sel = 0,
@@ -61,8 +94,8 @@ const original = JSON.stringify(g),
   path = (d, c = "#222", w = 1) =>
     '<path d="' + d + '" stroke="' + c + '" stroke-width="' + w + '" fill="none"/>',
   txt = (x, y, s) => '<text x="' + x + '" y="' + y + '" font-size="12" text-anchor="middle">' + s + "</text>";
-import { api, loadProject, snapshot, submit, result } from "./api.js";
-import { lens, rays, spots, scanPlot, bars, percentText, empty } from "./charts.js";
+import { api, loadProject, snapshot, submit, result, predict } from "./api.js";
+import { datasetPlot, lens, rays, spots, scanPlot, bars, percentText, empty } from "./charts.js";
 let sample;
 let connecting = false;
 
@@ -71,12 +104,18 @@ const outputs = new Map(),
 let queue = null,
   sourceId = 0,
   scanId = 3;
-const titles = { simulation: "光学仿真", scan: "参数扫描", training: "联合训练" };
+const titles = {
+  simulation: "光学仿真",
+  scan: "参数扫描",
+  training: "联合训练",
+  dataset: "数据集生成",
+  prediction: "模型预测",
+};
 const active = (n) =>
   !!job && (job.nodeId === n.id || ([2, 4].includes(n.t) && parent(g, n.id)?.id === job.nodeId));
 function tag(n) {
   const src = root(g, n.id);
-  return src?.t === 0 ? "系统 " + (src.id + 1) : n.t === 5 ? "独立训练" : "未连接";
+  return src?.t === 0 ? "系统 " + (src.id + 1) : n.t === 5 && n.builtin ? "内置训练" : "未连接";
 }
 function name(n) {
   return types[n.t] + " #" + (n.id + 1);
@@ -88,11 +127,136 @@ function persist() {
     uid,
     sourceId,
     scanId,
+    mlId,
+    mlVersion: 1,
     records: [...records].filter(([id]) => get(id)),
     queue: queue?.current?.id ? queue : null,
   });
 }
 window.addEventListener("pagehide", persist);
+let mlId,
+  mlNodes = {},
+  lastSelected;
+function showMode(ml) {
+  $("mlControls").hidden = !ml;
+  $("optControls").hidden = ml;
+  $("optTab").classList.toggle("tab", !ml);
+  $("mlTab").classList.toggle("tab", ml);
+}
+$("optTab").onclick = () => showMode(false);
+$("mlTab").onclick = () => showMode(true);
+function syncModels() {
+  const current = get(sel);
+  if (lastSelected !== sel) {
+    lastSelected = sel;
+    if ([5, 7, 8].includes(current?.t)) showMode(true);
+    if (current?.t === 3) showMode(false);
+  }
+  const paths = [];
+  for (const data of children(g, sourceId).filter((n) => n.t === 7)) {
+    const trains = children(g, data.id);
+    if (!trains.length) paths.push({ data });
+    for (const train of trains) {
+      const predictions = children(g, train.id);
+      if (!predictions.length) paths.push({ data, train });
+      for (const prediction of predictions) paths.push({ data, train, prediction });
+    }
+  }
+  const end = (p) => p.prediction ?? p.train ?? p.data;
+  const selected = paths.filter((p) => Object.values(p).includes(current));
+  const choices = selected.length ? selected : paths;
+  mlNodes = choices.find((p) => end(p).id === mlId) ?? choices[0] ?? {};
+  mlId = end(mlNodes)?.id;
+  $("mlBranch").replaceChildren(
+    ...paths.map(
+      (p) =>
+        new Option(
+          Object.values(p)
+            .map((n) => ["", "", "", "", "", "训练", "", "数据", "预测"][n.t] + (n.id + 1))
+            .join(" → "),
+          end(p).id,
+        ),
+    ),
+  );
+  $("mlBranch").value = mlId ?? "";
+  $("mlBranch").hidden = !paths.length;
+  $("newML").disabled = sourceId == null || !!job;
+  $("newML").textContent = paths.length ? "＋ 分支" : "＋ 添加模型分支";
+  $("mlForm").hidden = !paths.length;
+  const { data, train, prediction } = mlNodes;
+  for (let id of ["count", "seed", "probe", "generate", "train", "predict"]) $(id).disabled = !!job || !data;
+  $("train").disabled = !!job || !train;
+  $("predict").disabled = $("probe").disabled = !!job || !prediction;
+  if (!data) return;
+  $("count").value = data.count;
+  $("seed").value = data.seed;
+  $("probe").value = prediction?.probe ?? get(sourceId).r;
+  const d = read(g, data.id, outputs),
+    t = read(g, train?.id, outputs);
+  $("mlHint").textContent = !train
+    ? "请连接训练节点"
+    : !prediction
+      ? "请连接预测节点"
+      : t
+        ? "将复用模型 · " + d.datasetId
+        : d
+          ? "已生成 " + d.valid + " 条 · 预测前自动训练"
+          : "运行预测会先生成数据并训练 · 8 个设计变量";
+}
+$("mlBranch").onchange = (e) => {
+  mlId = +e.target.value;
+  canvas();
+  focus(get(mlId));
+};
+$("newML").onclick = () => {
+  if (!get(sourceId)) return;
+  save();
+  const y = Math.max(...g.n.map((n) => n.y + box(n).h)) + 145;
+  const data = { t: 7, id: uid++, x: 155, y, ...dataDefaults },
+    train = { t: 5, id: uid++, x: 540, y },
+    prediction = { t: 8, id: uid++, x: 925, y };
+  g.n.push(data, train, prediction);
+  g.e.push([sourceId, data.id], [data.id, train.id], [train.id, prediction.id]);
+  sel = mlId = prediction.id;
+  canvas();
+  render();
+  fit();
+  msg("已添加 " + tag(data) + " 的模型分支。点击运行预测即可执行完整流程。");
+};
+for (const id of ["count", "seed", "probe"]) {
+  $(id).onchange = (e) => {
+    const n = id === "probe" ? mlNodes.prediction : mlNodes.data;
+    if (!n) return;
+    try {
+      const v = e.target.valueAsNumber;
+      if (id === "probe") {
+        if (!Number.isFinite(v) || v < 3.5 || v > 5) throw Error("预测半径范围 3.5–5 mm");
+      } else checkData({ ...n, [id]: v });
+      save();
+      if (id === "probe") {
+        if (v === get(sourceId).r) delete n.probe;
+        else n.probe = +v.toFixed(3);
+      } else n[id] = v;
+      refresh();
+    } catch (err) {
+      toast(err.message);
+      syncModels();
+    }
+  };
+}
+for (const [button, key] of [
+  ["generate", "data"],
+  ["train", "train"],
+  ["predict", "prediction"],
+]) {
+  $(button).onclick = () => {
+    const n = mlNodes[key];
+    if (!n) return toast("请先添加模型分支");
+    showMode(true);
+    run([n.id]);
+  };
+}
+
 function syncPanel() {
   const current = get(sel),
     src = root(g, sel);
@@ -124,7 +288,7 @@ function syncPanel() {
   $("validatePeak").textContent =
     target && children(g, target.id).length ? "定位峰值验证" : "添加峰值验证分支";
   $("scan").disabled = !target || !!job;
-  $("train").disabled = !!job;
+  syncModels();
   $("all").disabled = !!job;
   if (!job)
     $("run").innerHTML =
@@ -201,6 +365,14 @@ for (let [field, key] of [
     }
   };
 }
+function reference(d) {
+  const system = root(g, d.nodeId);
+  if (!system || system.r !== d.radius) return;
+  return children(g, system.id)
+    .filter((p) => p.t === 1)
+    .map((p) => read(g, p.id, outputs))
+    .find((x) => x?.radius === d.radius)?.eff;
+}
 function graphic(n) {
   if (n.t === 6)
     return (
@@ -212,7 +384,7 @@ function graphic(n) {
   if (n.t === 0) return lens(sample.project, n.r);
   if (active(n)) return empty(titles[job.kind] + " · 计算中");
   const d = read(g, n.id, outputs);
-  if (n.t !== 5 && root(g, n.id)?.t !== 0) return empty("未连接 · 请拖入上游输出");
+  if (!(n.t === 5 && n.builtin) && root(g, n.id)?.t !== 0) return empty("未连接 · 请拖入上游输出");
   if (!d && outputs.has([2, 4].includes(n.t) ? parent(g, n.id)?.id : n.id))
     return empty("输入已改变 · 请重新运行");
   if (!d)
@@ -223,7 +395,10 @@ function graphic(n) {
         "运行仿真后显示点列",
         "点击右侧「扫描 L2」",
         "等待光学仿真",
-        "内置数据集 · 点击联合训练",
+        n.builtin ? "内置数据集 · 点击运行" : "等待上游数据集",
+        "",
+        n.count + " 条样本 · 拉丁超立方采样",
+        "等待训练模型",
       ][n.t],
     );
 
@@ -238,10 +413,31 @@ function graphic(n) {
       ],
       "L2 = " + d.radius.toFixed(3) + " mm" + (d.trace ? " · " + d.trace : ""),
     );
+  if (n.t === 7) return datasetPlot(d);
+  if (n.t === 8) {
+    const rows = d.estimates.map((e, i) => [
+      i ? "XGBoost" : "随机森林",
+      e.value ?? 0,
+      e.error ? "不可用" : percentText(e.value),
+    ]);
+    const eff = reference(d);
+    if (eff != null) rows.push(["仿真对照", eff, percentText(eff)]);
+    return bars(
+      rows,
+      "耦合效率 · L2 " +
+        d.radius.toFixed(3) +
+        " mm" +
+        (d.estimates.some((e) => e.domain === false) ? " · 超域" : ""),
+    );
+  }
   if (n.t === 5)
     return bars(
-      d.scores.map((v, i) => [i ? "XGBoost" : "随机森林", v, v.toFixed(4)]),
-      "测试集 R² · 内置 " + d.samples + " 条样本",
+      d.scores.map((v, i) => [
+        (i ? "XGB" : "RF") + " · " + (d.targets[i] === "coupling_loss_db" ? "损耗" : "效率"),
+        v,
+        v.toFixed(4),
+      ]),
+      "测试集 R² · " + (d.builtin ? "内置 " : "") + d.samples + " 条样本",
     );
 }
 function statusLights() {
@@ -860,8 +1056,12 @@ function render() {
         head(n) +
         body(n) +
         handles(n) +
-        ([1, 2, 3, 4].includes(n.t) ? '<button class="port in" title="输入 · 拖回上游输出"></button>' : "") +
-        ([0, 1, 3].includes(n.t) ? '<button class="port out" title="输出 · 拖到下游节点"></button>' : "") +
+        ([1, 2, 3, 4, 5, 7, 8].includes(n.t)
+          ? '<button class="port in" title="输入 · 拖回上游输出"></button>'
+          : "") +
+        ([0, 1, 3, 5, 7].includes(n.t)
+          ? '<button class="port out" title="输出 · 拖到下游节点"></button>'
+          : "") +
         (sel === n.id
           ? '<div class="tools">' +
             [
@@ -967,19 +1167,45 @@ function lines() {
       h = q.y + (q.h || 0) / 2,
       d = Math.max(58, Math.abs(q.x - x) * 0.45),
       s = "M" + x + " " + y + " C" + (x + d) + " " + y + " " + (q.x - d) + " " + h + " " + q.x + " " + h;
-    if (q.t === 5 && p.t === 0 && q.x < p.x + p.w) {
-      x = p.x;
+    if (q.t === 7 && p.t === 0 && q.x < x && q.y > p.y + p.h + 140) {
+      const middle = q.y - 45;
       s =
         "M" +
         x +
         " " +
         y +
-        " C" +
-        (x - 45) +
+        " Q" +
+        (x + 42) +
         " " +
         y +
         " " +
-        (Math.min(x, q.x) - 45) +
+        (x + 42) +
+        " " +
+        (y + 42) +
+        " V" +
+        (middle - 20) +
+        " Q" +
+        (x + 42) +
+        " " +
+        middle +
+        " " +
+        (x + 22) +
+        " " +
+        middle +
+        " H" +
+        (q.x - 12) +
+        " Q" +
+        (q.x - 32) +
+        " " +
+        middle +
+        " " +
+        (q.x - 32) +
+        " " +
+        (middle + 20) +
+        " V" +
+        (h - 24) +
+        " Q" +
+        (q.x - 32) +
         " " +
         h +
         " " +
@@ -1119,6 +1345,7 @@ function add(t, p, copy) {
   delete n.group;
   if (t === 0 && !copy) n.r = sample?.project.surfaces[2].radius_mm ?? 4.088;
   if (t === 3 && !copy) Object.assign(n, defaults);
+  if (t === 7 && !copy) Object.assign(n, dataDefaults);
   g.n.push(n);
   const upstream = copy && parent(g, copy.id);
   if (upstream) g.e.push([upstream.id, n.id]);
@@ -1160,7 +1387,7 @@ function action(a, id, e) {
       ["恢复默认尺寸", () => resetSize(n)],
       ["定位节点", () => focus(n)],
       ["复制节点", () => action("copy", id)],
-      ...([0, 1, 3].includes(n.t) ? [["复制实验分支", () => cloneBranch(n.id)]] : []),
+      ...([0, 1, 3, 5, 7].includes(n.t) ? [["复制实验分支", () => cloneBranch(n.id)]] : []),
       [
         "断开全部连线",
         () => {
@@ -1353,6 +1580,7 @@ window.onpointerup = (e) => {
         checkEdge(g, ...edge);
         save();
         g.e.push(edge);
+        if (get(edge[1]).t === 5) delete get(edge[1]).builtin;
         graphs();
         toast(name(get(edge[0])) + " → " + name(get(edge[1])));
       } catch (err) {
@@ -1522,6 +1750,36 @@ function progressText(text, value = 0) {
   meter.style.width = clamp(100 * value, 0, 100) + "%";
 }
 function summary(d) {
+  if (d.kind === "dataset")
+    return (
+      d.datasetId +
+      " · " +
+      d.valid +
+      " 条有效，" +
+      d.failed +
+      " 条失败。训练 / 验证 / 测试：" +
+      d.split.join(" / ") +
+      "。"
+    );
+  if (d.kind === "prediction")
+    return (
+      (reference(d) == null ? "" : "同参数仿真耦合效率 " + percentText(reference(d)) + "\n") +
+      "L2 " +
+      d.radius.toFixed(3) +
+      " mm · 预测耦合效率\n" +
+      d.estimates
+        .map(
+          (e, i) =>
+            (i ? "XGBoost" : "随机森林") +
+            " · " +
+            d.modelIds[i] +
+            "\n" +
+            (e.error || percentText(e.value) + (e.domain === false ? " · 超出训练域" : "")),
+        )
+        .join("\n") +
+      "\n" +
+      [...new Set(d.estimates.flatMap((e) => e.warnings || []))].join("；")
+    );
   if (d.kind === "simulation")
     return (
       "L2 " +
@@ -1544,19 +1802,38 @@ function summary(d) {
       " mm。"
     );
   return (
-    "内置数据集 " +
+    (d.builtin ? "内置 · " : "") +
+    d.datasetId +
+    " · " +
     d.samples +
-    " 条。测试集 R²：随机森林 " +
-    d.scores[0].toFixed(4) +
-    "，XGBoost " +
-    d.scores[1].toFixed(4) +
-    "。"
+    " 条样本\n" +
+    d.scores
+      .map(
+        (v, i) =>
+          (i ? "XGBoost" : "随机森林") +
+          " · " +
+          d.modelIds[i] +
+          "\n" +
+          (d.targets[i] === "coupling_loss_db" ? "损耗 (dB)" : "耦合效率") +
+          " 测试 R² " +
+          v.toFixed(4),
+      )
+      .join("\n")
   );
 }
-
 function fingerprint(id) {
   return JSON.stringify(
-    ancestors(g, id).map(({ id, t, r, lower, upper, points }) => [id, t, r, lower, upper, points]),
+    ancestors(g, id).map(({ id, t, r, lower, upper, points, count, seed, probe }) => [
+      id,
+      t,
+      r,
+      lower,
+      upper,
+      points,
+      count,
+      seed,
+      probe,
+    ]),
   );
 }
 async function run(
@@ -1567,7 +1844,8 @@ async function run(
   if (!sample) return connect();
   try {
     if (!resume) {
-      const ids = plan(g, targets);
+      const ids = executionPlan(g, targets, outputs);
+      if (!ids.length) return toast("当前结果已就绪");
       queue = { ids, signatures: ids.map(fingerprint), index: 0, current: null };
     } else queue = resume;
     msg(
@@ -1606,6 +1884,16 @@ async function execute(task, prefix) {
   job = task;
   refresh();
   progressText(prefix + titles[kind]);
+  if (kind === "prediction") {
+    const values = await predict(task, request);
+    if (input(g, task.nodeId, outputs)?.signature !== task.signature)
+      throw Error("预测参数已变化，结果已丢弃");
+    const d = { ...task, ...values };
+    records.set(task.nodeId, d);
+    outputs.set(task.nodeId, d);
+    msg(prefix + name(get(task.nodeId)) + " · " + d.datasetId + "\n" + summary(d));
+    return;
+  }
   if (!task.id) {
     const reply = await submit(task, request);
     if (!reply.job_id) throw Error("任务编号为空");
@@ -1619,7 +1907,7 @@ async function execute(task, prefix) {
       " · " +
       task.id +
       (kind === "training"
-        ? "\n使用内置数据集，与当前镜头参数独立。"
+        ? "\n训练数据 · " + task.datasetId
         : kind === "scan"
           ? "\n" + task.lower + " – " + task.upper + " mm · " + task.points + " 点"
           : "\nL2 = " + radius.toFixed(3) + " mm"),
@@ -1674,6 +1962,8 @@ async function connect() {
     sample = await loadProject();
     const stored = last("workspace");
     if (stored) {
+      if (!stored.mlVersion) for (const n of stored.g.n) if (n.t === 5) n.builtin = true;
+      mlId = stored.mlId;
       validate(stored.g);
       g = stored.g;
       uid = Math.max(stored.uid, ...g.n.map((n) => n.id + 1));
@@ -1688,7 +1978,7 @@ async function connect() {
         scan = last("scan");
       g.n[0].r = previous?.radius ?? scan?.radius ?? sample.project.surfaces[2].radius_mm;
       if (scan) Object.assign(get(3), { lower: scan.lower, upper: scan.upper, points: scan.points });
-      for (const id of [1, 3, 5]) {
+      for (const id of [1, 3]) {
         const task = last(kinds[get(id).t]);
         if (task?.id && (id === 5 || task.radius === get(0).r))
           records.set(id, { ...task, ...input(g, id, outputs) });
@@ -1700,15 +1990,19 @@ async function connect() {
     $("connection").textContent = runtime?.native_loaded ? "C++ 内核已加载" : "本地光学引擎";
     progressText("已连接 · " + g.n.filter((n) => n.t === 0).length + " 个系统");
     msg(
-      "选择光学系统运行整条分支，或选中下游节点只运行它所需的上游。将扫描输出连接到仿真，可用采样峰值半径验证。",
+      "在「模型实验」中选择分支并运行预测。缺少数据或模型时，会先生成数据集并训练。调整预测 L2 可复用模型，原系统参数保持不变。",
     );
     render();
-    if (stored) fit();
+    fit();
     for (const [id, task] of [...records].sort(
       ([a], [b]) => ancestors(g, a).length - ancestors(g, b).length,
     )) {
       if (input(g, id, outputs)?.signature !== task.signature) continue;
       try {
+        if (task.kind === "prediction") {
+          if (task.estimates?.length === 2) outputs.set(id, task);
+          continue;
+        }
         const state = await api("jobs/" + encodeURIComponent(task.id));
         if (state.status === "completed")
           outputs.set(id, { ...task, ...(await result(task, snapshot(sample, task.radius), state)) });
@@ -1740,11 +2034,6 @@ $("run").onclick = async () => {
 };
 $("all").onclick = () => run(g.n.filter((n) => n.t === 0).map((n) => n.id));
 $("scan").onclick = () => (scanId != null ? run([scanId]) : toast("请先连接扫描节点"));
-$("train").onclick = () => {
-  const n = get(sel)?.t === 5 ? get(sel) : g.n.find((n) => n.t === 5);
-  if (n) run([n.id]);
-  else toast("请先添加模型训练节点");
-};
 function send(s) {
   s = s.trim();
   if (!s) return;
@@ -1763,9 +2052,15 @@ function send(s) {
     msg("已更改半径，运行仿真后更新结果。");
   } else if (/整理|排版/.test(s)) arrange();
   else if (/扫描/.test(s)) $("scan").click();
+  else if (/预测/.test(s)) $("predict").click();
+  else if (/数据集/.test(s)) $("generate").click();
   else if (/训练/.test(s)) $("train").click();
-  else if (/仿真|运行/.test(s)) run();
-  else msg("本地指令支持运行仿真、扫描 L2、联合训练、半径改为 4.1 mm、整理画布。");
+  else if (/仿真/.test(s)) {
+    const sim = children(g, sourceId).find((n) => n.t === 1);
+    if (sim) run([sim.id]);
+    else msg("请先连接光路仿真节点");
+  } else if (/运行/.test(s)) run();
+  else msg("本地指令支持运行仿真、扫描 L2、生成数据集、联合训练、模型预测、半径改为 4.1 mm、整理画布。");
 }
 $("send").onclick = () => send($("promptBox").value);
 $("promptBox").onkeydown = (e) => {
@@ -1781,7 +2076,10 @@ $("fresh").onclick = () => {
 $("commands").onclick = (e) =>
   menu(
     e,
-    ["运行仿真", "扫描 L2", "联合训练", "半径改为 4.1 mm", "整理画布"].map((s) => [s, () => send(s)]),
+    ["运行仿真", "扫描 L2", "生成数据集", "联合训练", "模型预测", "半径改为 4.1 mm", "整理画布"].map((s) => [
+      s,
+      () => send(s),
+    ]),
   );
 
 $("more").onclick = (e) =>

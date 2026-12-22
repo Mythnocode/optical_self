@@ -1,5 +1,5 @@
-export const kinds = { 1: "simulation", 3: "scan", 5: "training" };
-const accepts = { 1: [0, 3], 2: [1], 3: [0], 4: [1] };
+export const kinds = { 1: "simulation", 3: "scan", 5: "training", 7: "dataset", 8: "prediction" };
+const accepts = { 1: [0, 3], 2: [1], 3: [0], 4: [1], 7: [0], 5: [7], 8: [5] };
 export const defaults = { lower: 3.938, upper: 4.238, points: 7 };
 export const node = (g, id) => g.n.find((n) => n.id === id);
 export const parent = (g, id) => node(g, g.e.find((e) => e[1] === id)?.[0]);
@@ -28,7 +28,7 @@ export function checkEdge(g, a, b) {
   if (!from || !to || a === b) throw Error("请选择两个不同的节点");
   if (subtree(g, b).includes(a)) throw Error("不能形成循环连线");
   if (!accepts[to.t]?.includes(from.t))
-    throw Error("不兼容：系统可接扫描或仿真，扫描可接仿真，仿真可接点列图或效率");
+    throw Error("不兼容：请按系统 → 数据集 → 训练 → 预测，或系统 → 扫描/仿真 → 光学结果连线");
   if (parent(g, b)) throw Error("已有输入，请先双击旧连线断开");
 }
 export function validate(g) {
@@ -41,7 +41,7 @@ export function validate(g) {
       seen.has(n.id) ||
       !Number.isInteger(n.t) ||
       n.t < 0 ||
-      n.t > 6
+      n.t > 8
     )
       throw Error("节点编号或类型错误");
     seen.add(n.id);
@@ -49,6 +49,9 @@ export function validate(g) {
       if (n[k] != null && !Number.isFinite(n[k])) throw Error("节点布局错误");
     if (n.t === 0 && !(Number.isFinite(n.r) && n.r >= 3.5 && n.r <= 5)) throw Error("半径超出范围");
     if (n.t === 3) checkScan(n);
+    if (n.t === 7) checkData(n);
+    if (n.t === 8 && n.probe != null && !(Number.isFinite(n.probe) && n.probe >= 3.5 && n.probe <= 5))
+      throw Error("预测半径超出范围");
   }
   for (const [a, b] of g.e) {
     checkEdge(partial, a, b);
@@ -76,12 +79,12 @@ export function plan(g, targets) {
     if (!n || n.t === 6) continue;
     for (const target of n.t === 0 ? subtree(g, id) : [id]) {
       const chain = ancestors(g, target);
-      if (![0, 5].includes(chain[0].t))
+      if (chain[0].t !== 0 && !(chain[0].t === 5 && chain[0].builtin && chain.length === 1))
         throw Error("节点 #" + target + " 缺少输入，请先连接光学系统和相应的上游节点");
       for (const step of chain) if (kinds[step.t]) jobs.add(step.id);
     }
   }
-  if (!jobs.size) throw Error("请连接仿真或扫描节点后再运行");
+  if (!jobs.size) throw Error("请先添加并连接计算节点");
   return [...jobs];
 }
 // A task is valid only for this exact path, parameter set and upstream result.
@@ -92,12 +95,59 @@ export function input(g, id, outputs) {
     source = path[0],
     up = parent(g, id);
   if (source.t !== 0 && source.t !== 5) return null;
+  if (n.t === 7) {
+    checkData(n);
+    const { count, seed } = n;
+    return {
+      nodeId: id,
+      kind: "dataset",
+      radius: source.r,
+      count,
+      seed,
+      signature: JSON.stringify([source.id, source.r, id, count, seed]),
+    };
+  }
+  if (n.t === 5 && !up && !n.builtin) return null;
+  if (n.t === 5 && up) {
+    const data = read(g, up.id, outputs);
+    if (!data?.datasetId) return null;
+    return {
+      nodeId: id,
+      kind: "training",
+      radius: source.r,
+      datasetId: data.datasetId,
+      samples: data.valid,
+      paths: data.paths,
+      signature: JSON.stringify([id, up.id, data.id, data.datasetId, data.signature]),
+    };
+  }
+  if (n.t === 8) {
+    const fit = read(g, up?.id, outputs);
+    if (source.t !== 0 || !fit?.modelIds?.length || !fit.paths?.length) return null;
+    const radius = n.probe ?? source.r;
+    return {
+      nodeId: id,
+      kind: "prediction",
+      radius,
+      datasetId: fit.datasetId,
+      modelIds: fit.modelIds,
+      paths: fit.paths,
+      signature: JSON.stringify([id, radius, up.id, fit.id, fit.modelIds, fit.signature]),
+    };
+  }
   const config = n.t === 3 ? { lower: n.lower, upper: n.upper, points: n.points } : {};
   const scan = up?.t === 3 ? read(g, up.id, outputs) : null;
   if (up?.t === 3 && !scan) return null;
   const radius = scan?.best[0] ?? source.r ?? 4.088;
   const signature = JSON.stringify([path.map((p) => p.id), source.r, config, scan?.id]);
-  return { kind: kinds[n.t], nodeId: id, radius, signature, ...config };
+  return {
+    kind: kinds[n.t],
+    nodeId: id,
+    radius,
+    signature,
+    ...config,
+    ...(n.t === 5 ? { builtin: true } : {}),
+  };
 }
 export function read(g, id, outputs) {
   const n = node(g, id);
@@ -120,4 +170,33 @@ export function fork(g, id, next, offset) {
   g.n.push(...copies);
   g.e.push(...edges);
   return map.get(id);
+}
+
+export const dataDefaults = { count: 160, seed: 42 };
+export function checkData(n) {
+  if (
+    !Number.isInteger(n.count) ||
+    n.count < 50 ||
+    n.count > 2000 ||
+    !Number.isInteger(n.seed) ||
+    n.seed < 0 ||
+    n.seed > 2147483647
+  )
+    throw Error("请输入 50–2000 个样本，随机种子为 0–2147483647 的整数");
+}
+// Reuse only valid ML ancestors. Explicitly running a generator or trainer forces a fresh result.
+export function executionPlan(g, targets, outputs) {
+  const steps = [];
+  for (const id of plan(g, targets)) {
+    const n = node(g, id);
+    if (
+      [5, 7].includes(n.t) &&
+      !targets.includes(id) &&
+      !steps.includes(parent(g, id)?.id) &&
+      read(g, id, outputs)
+    )
+      continue;
+    steps.push(id);
+  }
+  return steps;
 }

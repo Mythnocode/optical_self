@@ -101,7 +101,7 @@ export function bars(rows, title) {
   return svg(
     rows
       .map(([name, v, s], i) => {
-        let y = 20 + i * 42;
+        let y = 18 + i * 40;
         return (
           text(6, y + 12, name, "start") +
           '<rect x="95" y="' +
@@ -114,7 +114,29 @@ export function bars(rows, title) {
           text(293, y + 12, s, "end")
         );
       })
-      .join("") + text(150, 116, title),
+      .join("") + text(150, 116 + 40 * (rows.length - 2), title),
+    125 + 40 * (rows.length - 2),
+  );
+}
+export function datasetPlot(d) {
+  const colors = ["#262628", "#5276e7", "#b8c4e2"];
+  let offset = 12;
+  const segments = d.split
+    .map((count, i) => {
+      const w = (count * 276) / d.valid;
+      const rect = '<rect x="' + offset + '" y="53" width="' + w + '" height="12" fill="' + colors[i] + '"/>';
+      offset += w;
+      return rect;
+    })
+    .join("");
+  return svg(
+    text(12, 31, d.valid + " 条有效样本", "start", 17) +
+      text(288, 31, d.paths.length + " 个变量", "end") +
+      segments +
+      text(12, 87, "训练 " + d.split[0], "start") +
+      text(150, 87, "验证 " + d.split[1]) +
+      text(288, 87, "测试 " + d.split[2], "end") +
+      text(150, 115, "L2 = " + d.radius.toFixed(3) + " mm · 失败 " + d.failed + " 条"),
     125,
   );
 }

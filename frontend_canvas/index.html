@@ -56,20 +56,43 @@
       <section id="tasks">
         <div id="status">正在连接…</div>
         <div class="meter"><div id="bar"></div></div>
-        <div class="row">
-          <b class="grow">L2 前表面扫描</b
-          ><select id="scanList" aria-label="选择扫描节点"></select>
+        <div class="modeTabs">
+          <button id="optTab">光学扫描</button><button id="mlTab" class="tab">模型实验</button>
         </div>
-        <div class="ranges">
-          <label>起点 mm<input id="low" type="number" min="3.5" max="5" step="0.001" value="3.938" /></label
-          ><label>终点 mm<input id="high" type="number" min="3.5" max="5" step="0.001" value="4.238" /></label
-          ><label>采样点<input id="points" type="number" min="5" max="41" value="7" /></label>
+        <div id="optControls" hidden>
+          <div class="row">
+            <b class="grow">L2 前表面扫描</b
+            ><select id="scanList" aria-label="选择扫描节点"></select>
+          </div>
+          <div class="ranges">
+            <label>起点 mm<input id="low" type="number" min="3.5" max="5" step="0.001" value="3.938" /></label
+            ><label
+              >终点 mm<input id="high" type="number" min="3.5" max="5" step="0.001" value="4.238" /></label
+            ><label>采样点<input id="points" type="number" min="5" max="41" value="7" /></label>
+          </div>
+          <div class="row">
+            <button class="black grow" id="scan">扫描 L2</button>
+          </div>
+          <button id="validatePeak">添加峰值验证分支</button>
         </div>
-        <div class="row">
-          <button class="black grow" id="scan">扫描 L2</button
-          ><button id="train" class="grow" title="内置数据集 · 随机森林与 XGBoost">联合训练</button>
+        <div id="mlControls">
+          <div class="row">
+            <select class="grow" id="mlBranch" aria-label="当前模型分支"></select
+            ><button id="newML" title="在当前系统下新建数据集、训练和预测节点">＋ 模型分支</button>
+          </div>
+          <div id="mlForm">
+            <div class="ranges">
+              <label>有效样本<input id="count" type="number" min="50" max="2000" /></label
+              ><label>随机种子<input id="seed" type="number" min="0" /></label
+              ><label>预测 L2 (mm)<input id="probe" type="number" min="3.5" max="5" step=".001" /></label>
+            </div>
+            <div class="row">
+              <button id="generate">生成数据</button><button id="train">训练模型</button
+              ><button id="predict" class="black grow">运行预测</button>
+            </div>
+            <small id="mlHint"></small>
+          </div>
         </div>
-        <button id="validatePeak">添加峰值验证分支</button>
       </section>
       <footer>
         <textarea id="promptBox" placeholder="本地指令，如「扫描 L2」" aria-label="本地指令"></textarea>

@@ -28,21 +28,46 @@ export function snapshot(sample, radius) {
 }
 
 export async function submit(task, request) {
+  if (task.kind === "dataset") {
+    const prepared = await api("datasets/generation/prepare", {
+      project: request.project,
+      options: {
+        family: "tabular",
+        lens_count: 4,
+        include_conic: false,
+        dataset_name: "Canvas-" + (task.nodeId + 1) + "-" + request.request_id,
+        sample_count: task.count,
+        target: "耦合效率",
+        sampling: "Latin Hypercube",
+        precision: "257×257",
+        validation_ratio: 0.15,
+        random_seed: task.seed,
+      },
+      simulation_options: request.options,
+    });
+    if (prepared.base_project?.surfaces?.[2]?.radius_mm !== task.radius)
+      throw Error("数据集基准与当前系统不一致");
+    return api("dataset/jobs", prepared);
+  }
   if (task.kind === "training") {
-    const { items } = await api("headless-datasets?limit=200");
-    const data = items.find(
-      (d) =>
-        d.status === "ready" &&
-        d.dataset_layout === "tabular" &&
-        ["内置·780 nm 四透镜（1185 样本）", "内置演示·780 nm 四透镜八变量耦合"].includes(d.dataset_name),
-    );
-    if (!data) throw Error("找不到内置四透镜训练数据集，请检查后端演示数据。");
-    task.samples = data.sample_count;
+    if (!task.datasetId) {
+      if (!task.builtin) throw Error("未连接生成的数据集");
+      const { items } = await api("headless-datasets?limit=200");
+      const data = items.find(
+        (d) =>
+          d.status === "ready" &&
+          d.dataset_layout === "tabular" &&
+          ["内置·780 nm 四透镜（1185 样本）", "内置演示·780 nm 四透镜八变量耦合"].includes(d.dataset_name),
+      );
+      if (!data) throw Error("找不到内置四透镜训练数据集，请检查后端演示数据。");
+      task.samples = data.sample_count;
+      task.datasetId = data.dataset_id;
+    }
     return api("training/joint/jobs", {
-      dataset_id: data.dataset_id,
+      dataset_id: task.datasetId,
       random_seed: 42,
-      random_forest_hyperparameters: { n_estimators: 50 },
-      xgboost_hyperparameters: { n_estimators: 50 },
+      random_forest_hyperparameters: { n_estimators: 100 },
+      xgboost_hyperparameters: { n_estimators: 100 },
     });
   }
   if (task.kind === "scan") {
@@ -89,14 +114,67 @@ export async function result(task, request, status) {
     };
   }
   const data = await api("jobs/" + id + "/result");
+  if (task.kind === "dataset") {
+    if (
+      !data.dataset_id ||
+      !data.valid_sample_count ||
+      !data.design_variable_paths?.length ||
+      !data.target_names?.includes("coupling_efficiency")
+    )
+      throw Error("生成结果缺少数据集编号、有效样本或设计变量");
+    return {
+      datasetId: data.dataset_id,
+      valid: data.valid_sample_count,
+      failed: data.failed_sample_count,
+      paths: data.design_variable_paths,
+      split: [data.train_ids.length, data.validation_ids.length, data.test_ids.length],
+    };
+  }
   if (task.kind === "training") {
+    if (!data.dataset_id || (task.datasetId && data.dataset_id !== task.datasetId))
+      throw Error("训练返回的数据集与上游不匹配");
+    const models = [data.random_forest, data.xgboost];
+    if (models.some((m) => !m?.model_id || m.dataset_id !== data.dataset_id))
+      throw Error("模型来源与训练数据集不一致");
     const scores = [data.random_forest?.test_metrics?.r2, data.xgboost?.test_metrics?.r2];
     if (!scores.every(Number.isFinite)) throw Error("缺少测试集 R² 指标");
-    return { scores };
+    return {
+      scores,
+      modelIds: models.map((m) => m.model_id),
+      datasetId: data.dataset_id,
+      targets: models.map((m) => m.metadata?.target_names?.[0]),
+    };
   }
   let samples = data.parameter_grid
     .map(([x], i) => [x, data.response_values.coupling_efficiency[i]])
     .filter((pair) => pair.every(Number.isFinite));
   if (!samples.length) throw Error("扫描未返回有效样本");
   return { samples, best: samples.reduce((a, b) => (a[1] >= b[1] ? a : b)) };
+}
+
+// Inference is synchronous in FastAPI. Extract the same design variables used in the dataset.
+export async function predict(task, request) {
+  if (!task.datasetId || !task.paths?.length || task.modelIds?.length !== 2) throw Error("缺少训练产物");
+  const { features } = await api("models/project-features", {
+    project: request.project,
+    feature_paths: task.paths,
+  });
+  if (!task.paths.every((k) => Number.isFinite(features?.[k]))) throw Error("项目特征不完整");
+  const estimates = [];
+  for (const model_id of task.modelIds) {
+    try {
+      const d = await api("models/" + encodeURIComponent(model_id) + "/predict", { model_id, features });
+      if (d.model_id !== model_id || !Number.isFinite(d.predictions?.coupling_efficiency))
+        throw Error("模型不匹配或缺少耦合效率");
+      estimates.push({
+        value: d.predictions.coupling_efficiency,
+        domain: d.in_training_domain,
+        warnings: d.warnings || [],
+      });
+    } catch (err) {
+      estimates.push({ error: err.message });
+    }
+  }
+  if (estimates.every((e) => e.error)) throw Error(estimates.map((e) => e.error).join("；"));
+  return { estimates };
 }

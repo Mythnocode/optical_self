@@ -50,3 +50,45 @@ test("simulation keeps coupling and total coupling distinct", async (t) => {
   assert.doesNotMatch(spots(out.spot), /NaN|Infinity/);
   await assert.rejects(result({ kind: "simulation", id: "sim" }, sample, {}), /完整/);
 });
+import { predict } from "./api.js";
+test("training uses the upstream dataset, rejects mismatched output and never lists demos", async (t) => {
+  const calls = t.mock.method(globalThis, "fetch", async () => Response.json({ data: { job_id: "train" } }));
+  await assert.rejects(submit({ kind: "training" }, sample), /未连接/);
+  const task = { kind: "training", datasetId: "generated" };
+  await submit(task, sample);
+  assert.equal(calls.mock.callCount(), 1);
+  let [url, opts] = calls.mock.calls[0].arguments;
+  assert.equal(url, "/api/v1/training/joint/jobs");
+  assert.equal(JSON.parse(opts.body).dataset_id, "generated");
+  await assert.rejects(result(task, sample, {}), /不匹配/);
+});
+test("inference extracts project features at the probe radius and uses only upstream model IDs", async (t) => {
+  const path = "surfaces[2].radius_mm";
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    let body = JSON.parse(opts.body);
+    requests.push(body);
+    if (url.endsWith("project-features"))
+      return Response.json({ data: { features: { [path]: body.project.surfaces[2].radius_mm } } });
+    return Response.json({
+      data: {
+        model_id: body.model_id,
+        predictions: { coupling_efficiency: 0.44 },
+        in_training_domain: false,
+      },
+    });
+  });
+  const out = await predict(
+    { datasetId: "gen", paths: [path], modelIds: ["a", "b"] },
+    snapshot(sample, 4.14),
+  );
+  assert.deepEqual(requests[0].feature_paths, [path]);
+  assert.deepEqual(
+    requests.slice(1).map((r) => [r.model_id, r.features[path]]),
+    [
+      ["a", 4.14],
+      ["b", 4.14],
+    ],
+  );
+  assert.equal(out.estimates[0].domain, false);
+});
