@@ -101,6 +101,7 @@ const original = JSON.stringify(g),
     '<path d="' + d + '" stroke="' + c + '" stroke-width="' + w + '" fill="none"/>',
   txt = (x, y, s) => '<text x="' + x + '" y="' + y + '" font-size="12" text-anchor="middle">' + s + "</text>";
 import { api, loadProject, snapshot, submit, result, predict } from "./api.js";
+import { projectKey, restoreWorkspace } from "./workspace.js";
 import { datasetPlot, lens, rays, spots, scanPlot, bars, percentText, empty } from "./charts.js";
 let sample;
 let connecting = false;
@@ -1935,7 +1936,7 @@ function refresh() {
   lines();
   view();
   if (job) $("run").innerHTML = I("square") + "取消";
-  $("run").disabled = !!job && !job.id;
+  $("run").disabled = !!job && !job.id && job.kind !== "prediction";
 }
 function progressText(text, value = 0) {
   status.textContent = text;
@@ -2115,11 +2116,15 @@ async function run(
 async function execute(task, prefix) {
   const { kind, radius } = task;
   const request = snapshot(sample, radius, task.candidate);
+  // A failed rerun must not leave its previous output eligible for downstream reuse.
+  outputs.delete(task.nodeId);
+  records.delete(task.nodeId);
   job = task;
   refresh();
   progressText(prefix + titles[kind]);
   if (kind === "prediction") {
     const values = await predict(task, request);
+    if (task.cancel) throw Error("任务已取消");
     if (input(g, task.nodeId, outputs)?.signature !== task.signature)
       throw Error("预测参数已变化，结果已丢弃");
     const d = { ...task, ...values };
@@ -2182,9 +2187,15 @@ function remember(key, task) {
   } catch {}
 }
 function last(key) {
+  let raw;
   try {
-    return JSON.parse(localStorage.getItem("canvas.v1." + key));
+    raw = localStorage.getItem("canvas.v1." + key);
+    return JSON.parse(raw);
   } catch {
+    if (key === "workspace" && raw) {
+      remember("workspace.backup", { raw });
+      msg("本地画布记录无法解析，已尝试备份并恢复默认画布。");
+    }
     return null;
   }
 }
@@ -2196,9 +2207,20 @@ async function connect() {
   let resume;
   try {
     sample = await loadProject();
-    const stored = last("workspace");
+    const context = await projectKey(sample);
+    let stored = last("workspace");
     if (stored) {
-      if (!stored.mlVersion) for (const n of stored.g.n) if (n.t === 5) n.builtin = true;
+      try {
+        stored = restoreWorkspace(stored, context);
+        if (stored.resetResults) msg("项目模板或仿真设置已变化，已保留画布并清除旧计算引用，请重新运行。");
+      } catch (err) {
+        remember("workspace.backup", stored);
+        stored = null;
+        msg("本地画布记录损坏，已备份并恢复默认画布。" + err.message);
+      }
+    }
+    g.context = context;
+    if (stored) {
       mlId = stored.mlId;
       searchId = stored.searchId;
       validate(stored.g);
@@ -2217,11 +2239,11 @@ async function connect() {
       if (scan) Object.assign(get(3), { lower: scan.lower, upper: scan.upper, points: scan.points });
       for (const id of [1, 3]) {
         const task = last(kinds[get(id).t]);
-        if (task?.id && (id === 5 || task.radius === get(0).r))
+        if (task?.id && task.context === context && task.radius === get(0).r)
           records.set(id, { ...task, ...input(g, id, outputs) });
       }
     }
-    const runtime = await fetch("/canvas-runtime")
+    const runtime = await fetch("/canvas-runtime", { signal: AbortSignal.timeout(5000) })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     $("connection").textContent = runtime?.native_loaded ? "C++ 内核已加载" : "本地光学引擎";
@@ -2263,9 +2285,15 @@ async function connect() {
 $("run").onclick = async () => {
   if (!job) return run();
   let task = job;
+  if (task.kind === "prediction") {
+    task.cancel = true;
+    persist();
+    return toast("已取消预测，等待当前请求结束，不会写入结果");
+  }
   if (!task.id || task.cancel) return;
   try {
     task.cancel = true;
+    persist();
     await api("jobs/" + encodeURIComponent(task.id) + "/cancel", {});
   } catch (err) {
     task.cancel = false;
@@ -2350,7 +2378,7 @@ $("more").onclick = (e) =>
       "恢复示例画布",
       () => {
         save();
-        g = JSON.parse(original);
+        g = { ...JSON.parse(original), context: g.context };
         sel = 0;
         canvas();
         render();

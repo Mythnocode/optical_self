@@ -65,18 +65,36 @@ test("direct optimization uses all training paths and the selected model", () =>
   assert.deepEqual(input(g, 4, out).paths, paths);
   assert.throws(() => checkEdge(g, 1, 3), /不兼容/);
 });
+
+test("removing an old result at rerun start makes its entire downstream unavailable", () => {
+  const { g, out, save } = trained();
+  save(3, { ranks: paths.map((path, i) => ({ path, value: 2 - i })) });
+  save(4, { candidate: { [paths[0]]: 5.15 }, baseline: 0.5, eff: 0.9 });
+  save(5, { eff: 0.9 });
+  assert.ok(read(g, 7, out));
+  out.delete(3);
+  assert.equal(read(g, 4, out), undefined);
+  assert.equal(read(g, 5, out), undefined);
+  assert.equal(read(g, 7, out), undefined);
+  assert.deepEqual(executionPlan(g, [7], out), [3, 4, 5]);
+  assert.ok(read(g, 2, out));
+});
 test("SHAP ranks must match training artifacts and cover every path once", () => {
   const { g, out } = trained();
   const task = input(g, 3, out);
   const data = {
     model_id: "xgb",
     dataset_id: "D",
+    sample_count: 80,
+    target_name: "coupling_loss_db",
     importance: paths.map((feature, i) => ({ feature, mean_abs: i })),
   };
   assert.equal(searchResult(task, data).ranks[0].path, paths[1]);
   for (const change of [
     { dataset_id: "other" },
     { model_id: "rf" },
+    { sample_count: 0 },
+    { target_name: "unknown" },
     { importance: Array(2).fill(data.importance[0]) },
   ])
     assert.throws(() => searchResult(task, { ...data, ...change }));
@@ -110,6 +128,8 @@ test("reject wrong model, incomplete, invalid and out-of-bounds candidates", () 
   const best_variables = { [paths[0]]: 5.12, [paths[1]]: 4.09 };
   const data = { metadata, best_variables, best_metrics: { coupling_efficiency: 0.8 } };
   assert.deepEqual(searchResult(task, data, project).candidate, best_variables);
+  for (const eff of [-0.1, 1.1, NaN])
+    assert.throws(() => searchResult(task, { ...data, best_metrics: { coupling_efficiency: eff } }, project));
   assert.throws(() =>
     searchResult(task, { ...data, metadata: { ...metadata, surrogate_model_id: "rf" } }, project),
   );

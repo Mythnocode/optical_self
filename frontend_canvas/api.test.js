@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { snapshot, submit, result } from "./api.js";
+import { snapshot, submit, result, api } from "./api.js";
 import { scanPlot, spots } from "./charts.js";
 
 const sample = JSON.parse(
@@ -13,6 +13,47 @@ test("changing L2 leaves the source and other surfaces intact", () => {
   assert.equal(payload.project.surfaces[2].radius_mm, 4.122);
   payload.project.surfaces[2].radius_mm = 4.088;
   assert.deepEqual(payload.project, sample.project);
+});
+
+test("API errors show validation details and tolerate non-JSON gateway failures", async (t) => {
+  const responses = [
+    Response.json({ detail: [{ loc: ["body", "span"], msg: "must be positive" }] }, { status: 422 }),
+    new Response("<html>Unavailable</html>", { status: 503 }),
+    Response.json({ data: null }),
+    Response.json(null),
+  ];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+  await assert.rejects(api("test"), /body.span must be positive/);
+  await assert.rejects(api("test"), /503/);
+  await assert.rejects(api("test"), /缺少数据/);
+  await assert.rejects(api("test"), /缺少数据/);
+});
+
+test("datasets require disjoint complete splits and finite physical results", async (t) => {
+  let data = {
+    dataset_id: "D",
+    valid_sample_count: 3,
+    failed_sample_count: 0,
+    design_variable_paths: ["surfaces[2].radius_mm"],
+    target_names: ["coupling_efficiency"],
+    train_ids: ["a"],
+    validation_ids: ["b"],
+    test_ids: ["c"],
+  };
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }));
+  assert.equal((await result({ kind: "dataset", id: "a" }, sample, {})).valid, 3);
+  for (const bad of [
+    { test_ids: ["a"] },
+    { test_ids: [] },
+    { valid_sample_count: 4 },
+    { failed_sample_count: -1 },
+    { design_variable_paths: ["surfaces[2].radius_mm", "surfaces[2].radius_mm"] },
+  ]) {
+    const previous = data;
+    data = { ...data, ...bad };
+    await assert.rejects(result({ kind: "dataset", id: "a" }, sample, {}), /不完整/);
+    data = previous;
+  }
 });
 test("scan prepares an L2 job and ignores missing samples when choosing the peak", async (t) => {
   const responses = [

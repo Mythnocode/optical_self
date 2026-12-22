@@ -74,6 +74,12 @@ export function searchResult(task, data, project) {
   if (task.kind === "shap") {
     if (data.model_id !== task.modelId || data.dataset_id !== task.datasetId)
       throw Error("SHAP 返回的模型或数据集与上游不一致");
+    if (
+      !Number.isInteger(data.sample_count) ||
+      data.sample_count < 1 ||
+      !["coupling_efficiency", "coupling_loss_db"].includes(data.target_name)
+    )
+      throw Error("SHAP 缺少有效样本数或目标量");
     const ranks = (data.importance || [])
       .filter((r) => task.paths.includes(r.feature) && Number.isFinite(r.mean_abs) && r.mean_abs >= 0)
       .map((r) => ({ path: r.feature, value: r.mean_abs }))
@@ -95,6 +101,10 @@ export function searchResult(task, data, project) {
   if (
     !Number.isFinite(baseline) ||
     !Number.isFinite(eff) ||
+    baseline < 0 ||
+    baseline > 1 ||
+    eff < 0 ||
+    eff > 1 ||
     !candidate ||
     Object.keys(candidate).length !== task.paths.length
   )

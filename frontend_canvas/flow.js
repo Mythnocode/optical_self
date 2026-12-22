@@ -41,6 +41,7 @@ export function checkEdge(g, a, b) {
   if (parent(g, b)) throw Error("已有输入，请先双击旧连线断开");
 }
 export function validate(g) {
+  if (!g || !Array.isArray(g.n) || !Array.isArray(g.e)) throw Error("画布结构错误");
   const partial = { n: g.n, e: [] };
   const seen = new Set();
   for (const n of g.n) {
@@ -56,6 +57,8 @@ export function validate(g) {
     seen.add(n.id);
     for (const k of ["x", "y", "width", "factor", "group"])
       if (n[k] != null && !Number.isFinite(n[k])) throw Error("节点布局错误");
+    if ((n.width != null && n.width <= 0) || (n.factor != null && n.factor <= 0))
+      throw Error("节点尺寸必须大于零");
     if (n.t === 0 && !(Number.isFinite(n.r) && n.r >= 3.5 && n.r <= 5)) throw Error("半径超出范围");
     if (n.t === 3) checkScan(n);
     if (n.t === 7) checkData(n);
@@ -63,7 +66,9 @@ export function validate(g) {
     if (n.t === 8 && n.probe != null && !(Number.isFinite(n.probe) && n.probe >= 3.5 && n.probe <= 5))
       throw Error("预测半径超出范围");
   }
-  for (const [a, b] of g.e) {
+  for (const edge of g.e) {
+    if (!Array.isArray(edge) || edge.length !== 2) throw Error("连线格式错误");
+    const [a, b] = edge;
     checkEdge(partial, a, b);
     partial.e.push([a, b]);
   }
@@ -99,6 +104,11 @@ export function plan(g, targets) {
 }
 // A task is valid only for this exact path, parameter set and upstream result.
 export function input(g, id, outputs) {
+  const task = taskInput(g, id, outputs);
+  if (task && g.context) task.signature = JSON.stringify([g.context, task.signature]);
+  return task;
+}
+function taskInput(g, id, outputs) {
   const n = node(g, id);
   if (!n || !kinds[n.t]) return null;
   const path = ancestors(g, id),
