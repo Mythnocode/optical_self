@@ -1,5 +1,14 @@
-export const kinds = { 1: "simulation", 3: "scan", 5: "training", 7: "dataset", 8: "prediction" };
-const accepts = { 1: [0, 3], 2: [1], 3: [0], 4: [1], 7: [0], 5: [7], 8: [5] };
+import { validateSettings } from "./search.js";
+export const kinds = {
+  1: "simulation",
+  3: "scan",
+  5: "training",
+  7: "dataset",
+  8: "prediction",
+  9: "optimization",
+  10: "shap",
+};
+const accepts = { 1: [0, 3, 9], 2: [1], 3: [0], 4: [1], 7: [0], 5: [7], 8: [5], 9: [5, 10], 10: [5] };
 export const defaults = { lower: 3.938, upper: 4.238, points: 7 };
 export const node = (g, id) => g.n.find((n) => n.id === id);
 export const parent = (g, id) => node(g, g.e.find((e) => e[1] === id)?.[0]);
@@ -28,7 +37,7 @@ export function checkEdge(g, a, b) {
   if (!from || !to || a === b) throw Error("请选择两个不同的节点");
   if (subtree(g, b).includes(a)) throw Error("不能形成循环连线");
   if (!accepts[to.t]?.includes(from.t))
-    throw Error("不兼容：请按系统 → 数据集 → 训练 → 预测，或系统 → 扫描/仿真 → 光学结果连线");
+    throw Error("不兼容：系统 → 数据集 → 训练 → SHAP 或优化 → 仿真；训练也可接预测");
   if (parent(g, b)) throw Error("已有输入，请先双击旧连线断开");
 }
 export function validate(g) {
@@ -41,7 +50,7 @@ export function validate(g) {
       seen.has(n.id) ||
       !Number.isInteger(n.t) ||
       n.t < 0 ||
-      n.t > 8
+      n.t > 10
     )
       throw Error("节点编号或类型错误");
     seen.add(n.id);
@@ -50,6 +59,7 @@ export function validate(g) {
     if (n.t === 0 && !(Number.isFinite(n.r) && n.r >= 3.5 && n.r <= 5)) throw Error("半径超出范围");
     if (n.t === 3) checkScan(n);
     if (n.t === 7) checkData(n);
+    if ([9, 10].includes(n.t)) validateSettings(n);
     if (n.t === 8 && n.probe != null && !(Number.isFinite(n.probe) && n.probe >= 3.5 && n.probe <= 5))
       throw Error("预测半径超出范围");
   }
@@ -121,6 +131,43 @@ export function input(g, id, outputs) {
       signature: JSON.stringify([id, up.id, data.id, data.datasetId, data.signature]),
     };
   }
+  if (n.t === 9 || n.t === 10) {
+    validateSettings(n);
+    const fit = read(g, path.find((p) => p.t === 5)?.id, outputs);
+    if (source.t !== 0 || !fit?.paths?.length || !fit.modelIds?.length) return null;
+    const shap = up?.t === 10 ? read(g, up.id, outputs) : null;
+    if (up?.t === 10 && !shap) return null;
+    const model = shap?.model ?? n.model,
+      modelId = fit.modelIds[model];
+    if (!modelId || (shap && shap.modelId !== modelId)) return null;
+    const paths = shap ? shap.ranks.slice(0, n.top).map((r) => r.path) : fit.paths;
+    const params = n.t === 9 ? { budget: n.budget, span: n.span, top: n.top } : {};
+    return {
+      kind: kinds[n.t],
+      nodeId: id,
+      radius: source.r,
+      model,
+      modelId,
+      datasetId: fit.datasetId,
+      paths,
+      ...params,
+      signature: JSON.stringify([id, up.id, fit.id, fit.signature, modelId, shap?.id, paths, params]),
+    };
+  }
+  if (n.t === 1 && up?.t === 9) {
+    const best = read(g, up.id, outputs);
+    if (!best?.candidate) return null;
+    return {
+      kind: "simulation",
+      nodeId: id,
+      radius: best.candidate["surfaces[2].radius_mm"] ?? source.r,
+      candidate: best.candidate,
+      optimizationId: best.id,
+      baseline: best.baseline,
+      expected: best.eff,
+      signature: JSON.stringify([id, up.id, best.id, best.signature, best.candidate]),
+    };
+  }
   if (n.t === 8) {
     const fit = read(g, up?.id, outputs);
     if (source.t !== 0 || !fit?.modelIds?.length || !fit.paths?.length) return null;
@@ -190,7 +237,7 @@ export function executionPlan(g, targets, outputs) {
   for (const id of plan(g, targets)) {
     const n = node(g, id);
     if (
-      [5, 7].includes(n.t) &&
+      [5, 7, 9, 10].includes(n.t) &&
       !targets.includes(id) &&
       !steps.includes(parent(g, id)?.id) &&
       read(g, id, outputs)

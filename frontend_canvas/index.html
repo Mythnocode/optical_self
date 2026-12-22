@@ -57,7 +57,32 @@
         <div id="status">正在连接…</div>
         <div class="meter"><div id="bar"></div></div>
         <div class="modeTabs">
-          <button id="optTab">光学扫描</button><button id="mlTab" class="tab">模型实验</button>
+          <button id="optTab">光学扫描</button><button id="mlTab" class="tab">模型实验</button
+          ><button id="searchTab">优化验证</button>
+        </div>
+        <div id="searchControls" hidden>
+          <div class="row">
+            <select id="searchBranch" class="grow" aria-label="优化分支"></select
+            ><button id="newSearch">＋ 验证分支</button>
+          </div>
+          <div id="searchForm">
+            <div class="row">
+              <select id="engineModel" aria-label="上游模型">
+                <option value="1">XGBoost</option>
+                <option value="0">随机森林</option></select
+              ><small id="modelRef" class="grow"></small>
+            </div>
+            <div class="ranges">
+              <label>前 K 项<input id="topK" type="number" min="1" max="8" /></label>
+              <label>范围 ±%<input id="span" type="number" min=".1" max="5" step=".1" /></label>
+              <label>评估预算<input id="budget" type="number" min="30" max="500" /></label>
+            </div>
+            <div class="row">
+              <button id="explain">SHAP</button><button id="optimize">优化</button
+              ><button id="verify" class="grow black">仿真验证</button>
+            </div>
+          </div>
+          <small id="searchHint"></small>
         </div>
         <div id="optControls" hidden>
           <div class="row">

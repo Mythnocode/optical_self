@@ -140,3 +140,49 @@ export function datasetPlot(d) {
     125,
   );
 }
+import { label } from "./search.js";
+export function shapPlot(d) {
+  const max = Math.max(...d.ranks.map((r) => r.value), 1e-12);
+  const unit = d.target === "coupling_loss_db" ? "损耗 dB" : "效率";
+  return svg(
+    text(8, 16, "平均 |SHAP| · " + unit, "start", 12) +
+      text(292, 16, d.sampleCount + " 个样本", "end", 12) +
+      d.ranks
+        .map(({ path, value }, i) => {
+          const y = 32 + i * 21;
+          return (
+            text(8, y + 10, label(path), "start", 12) +
+            '<rect x="72" y="' +
+            y +
+            '" width="' +
+            (146 * value) / max +
+            '" rx="2" height="11" fill="' +
+            (i === 0 ? "#2857db" : "#303035") +
+            '"/>' +
+            text(292, y + 10, value.toPrecision(3), "end", 12)
+          );
+        })
+        .join(""),
+    36 + d.ranks.length * 21,
+  );
+}
+export function searchPlot(d) {
+  const y = 68 + d.changes.length * 21;
+  return svg(
+    text(8, 18, d.kept ? "保留基准方案" : "优化候选", "start", 14) +
+      text(292, 18, percentText(d.baseline) + " → " + percentText(d.eff), "end", 14) +
+      text(8, 43, "变量 (mm)", "start", 12) +
+      text(177, 43, "原始", "end", 12) +
+      text(292, 43, "候选", "end", 12) +
+      d.changes
+        .map(
+          ({ path, from, to }, i) =>
+            text(8, 64 + i * 21, label(path), "start", 13) +
+            text(177, 64 + i * 21, from.toFixed(5), "end") +
+            text(292, 64 + i * 21, to.toFixed(5), "end"),
+        )
+        .join("") +
+      text(150, y + 19, (d.model ? "XGBoost" : "随机森林") + " · 代理搜索 " + d.calls + " 次"),
+    y + 30,
+  );
+}

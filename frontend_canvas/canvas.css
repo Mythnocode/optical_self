@@ -869,3 +869,45 @@ article .graphic {
 #mlForm[hidden] {
   display: none;
 }
+#searchControls[hidden],
+#searchForm[hidden] {
+  display: none;
+}
+#searchControls select {
+  padding: 7px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: white;
+  font: inherit;
+  font-size: 13px;
+}
+#searchControls .row {
+  gap: 6px;
+  margin: 8px 0;
+}
+#searchControls button {
+  font-size: 13px;
+  border: 1px solid #ddd;
+}
+#searchControls .black {
+  border-color: #111;
+}
+#searchControls small {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+#searchHint {
+  display: block;
+  margin-top: 5px;
+}
+#searchControls .ranges {
+  grid-template-columns: 1fr 1fr 1fr;
+  margin: 8px 0;
+}
+#tasks .modeTabs button {
+  font-size: 13px;
+  padding: 6px 3px;
+}

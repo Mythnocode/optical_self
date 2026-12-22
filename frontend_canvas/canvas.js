@@ -16,6 +16,8 @@ import {
   read,
   fork,
 } from "./flow.js";
+import { label, settings, validateSettings } from "./search.js";
+import { shapPlot, searchPlot } from "./charts.js";
 import icons from "./icons.js";
 const $ = (id) => document.getElementById(id),
   I = (k) => icons[k] || "",
@@ -33,6 +35,8 @@ const types = [
     "文本备注",
     "数据集生成",
     "模型预测",
+    "智能优化",
+    "SHAP 分析",
   ],
   sym = [
     "axis-3d",
@@ -44,6 +48,8 @@ const types = [
     "type",
     "grid",
     "activity",
+    "workflow",
+    "chart-no-axes-column",
   ];
 let g = {
     n: [
@@ -110,6 +116,8 @@ const titles = {
   training: "联合训练",
   dataset: "数据集生成",
   prediction: "模型预测",
+  optimization: "智能优化",
+  shap: "SHAP 分析",
 };
 const active = (n) =>
   !!job && (job.nodeId === n.id || ([2, 4].includes(n.t) && parent(g, n.id)?.id === job.nodeId));
@@ -128,6 +136,7 @@ function persist() {
     sourceId,
     scanId,
     mlId,
+    searchId,
     mlVersion: 1,
     records: [...records].filter(([id]) => get(id)),
     queue: queue?.current?.id ? queue : null,
@@ -138,11 +147,14 @@ let mlId,
   mlNodes = {},
   lastSelected;
 function showMode(ml) {
-  $("mlControls").hidden = !ml;
+  $("searchControls").hidden = ml !== "search";
+  $("searchTab").classList.toggle("tab", ml === "search");
+  $("mlControls").hidden = ml !== true;
   $("optControls").hidden = ml;
   $("optTab").classList.toggle("tab", !ml);
-  $("mlTab").classList.toggle("tab", ml);
+  $("mlTab").classList.toggle("tab", ml === true);
 }
+$("searchTab").onclick = () => showMode("search");
 $("optTab").onclick = () => showMode(false);
 $("mlTab").onclick = () => showMode(true);
 function syncModels() {
@@ -151,13 +163,14 @@ function syncModels() {
     lastSelected = sel;
     if ([5, 7, 8].includes(current?.t)) showMode(true);
     if (current?.t === 3) showMode(false);
+    if (ancestors(g, sel).some((n) => [9, 10].includes(n.t))) showMode("search");
   }
   const paths = [];
   for (const data of children(g, sourceId).filter((n) => n.t === 7)) {
     const trains = children(g, data.id);
     if (!trains.length) paths.push({ data });
     for (const train of trains) {
-      const predictions = children(g, train.id);
+      const predictions = children(g, train.id).filter((n) => n.t === 8);
       if (!predictions.length) paths.push({ data, train });
       for (const prediction of predictions) paths.push({ data, train, prediction });
     }
@@ -257,6 +270,166 @@ for (const [button, key] of [
   };
 }
 
+let searchId,
+  searchNodes = {};
+function analysisChains() {
+  const chains = [];
+  for (const train of g.n.filter((n) => n.t === 5 && root(g, n.id)?.id === sourceId && sourceId != null)) {
+    const starts = children(g, train.id).filter((n) => [9, 10].includes(n.t));
+    if (!starts.length) chains.push({ train });
+    for (const start of starts) {
+      const shap = start.t === 10 ? start : null;
+      const opts = shap ? children(g, start.id) : [start];
+      if (!opts.length) chains.push({ train, shap });
+      for (const opt of opts) {
+        const sims = children(g, opt.id);
+        if (!sims.length) chains.push({ train, shap, opt });
+        for (const sim of sims) chains.push({ train, shap, opt, sim });
+      }
+    }
+  }
+  return chains;
+}
+const tail = (path) => path.sim ?? path.opt ?? path.shap ?? path.train;
+function syncSearch() {
+  const chains = analysisChains();
+  const ancestry = ancestors(g, sel);
+  const current = ancestry.findLast(
+    (n) => [10, 9, 5].includes(n.t) || (n.t === 1 && parent(g, n.id)?.t === 9),
+  );
+  const matches = chains.filter((p) => current && Object.values(p).includes(current));
+  const pool = matches.length ? matches : chains;
+  searchNodes =
+    pool.find((p) => tail(p).id === searchId) ?? pool.find((p) => p.train === mlNodes.train) ?? pool[0] ?? {};
+  searchId = tail(searchNodes)?.id;
+  $("searchBranch").replaceChildren(
+    ...chains.map(
+      (p) =>
+        new Option(
+          "训练 #" +
+            (p.train.id + 1) +
+            (p.shap ? " → SHAP" : "") +
+            (p.opt ? " → 优化 #" + (p.opt.id + 1) : "") +
+            (p.sim ? " → 验证 #" + (p.sim.id + 1) : ""),
+          tail(p).id,
+        ),
+    ),
+  );
+  $("searchBranch").value = searchId ?? "";
+  $("searchBranch").hidden = !chains.length;
+  const { train, shap, opt, sim } = searchNodes,
+    control = shap || opt;
+  $("newSearch").disabled = !!job || !train;
+  $("newSearch").textContent = sim ? "＋ 分支" : control ? "补齐验证分支" : "＋ 验证分支";
+  $("searchForm").hidden = !control;
+  $("searchHint").textContent = !train
+    ? "先在模型实验中添加数据集和训练节点。"
+    : !control
+      ? "添加分支，按 SHAP 排名选择变量，优化后用独立光学仿真验证。"
+      : !sim
+        ? "补齐分支后可独立验证候选方案。"
+        : shap
+          ? "最大化耦合效率 · 按平均 |SHAP| 排序 · 不覆盖原系统"
+          : "最大化耦合效率 · 搜索全部设计变量";
+  if (!control) return;
+  const fit = read(g, train.id, outputs);
+  $("modelRef").textContent = fit?.modelIds?.[control.model] ?? "运行时自动训练";
+  $("engineModel").value = control.model;
+  $("engineModel").disabled = !!job;
+  for (const [field, key] of [
+    ["topK", "top"],
+    ["span", "span"],
+    ["budget", "budget"],
+  ]) {
+    $(field).value = opt?.[key] ?? "";
+    $(field).disabled = !!job || !opt || (!shap && field === "topK");
+  }
+  $("explain").disabled = !!job || !shap;
+  $("optimize").disabled = !!job || !opt;
+  $("verify").disabled = !!job || !sim;
+  const checked = read(g, sim?.id, outputs);
+  if (checked?.optimizationId) $("searchHint").textContent = verification(checked);
+}
+function verification(d) {
+  const delta = (d.eff - d.baseline) * 100;
+  return (
+    "原始 " +
+    percentText(d.baseline) +
+    " → 验证 " +
+    percentText(d.eff) +
+    "（" +
+    (delta > 0 ? "+" : "") +
+    delta.toFixed(2) +
+    " 个百分点）"
+  );
+}
+$("searchBranch").onchange = (e) => {
+  searchId = +e.target.value;
+  canvas();
+  focus(get(searchId));
+  showMode("search");
+};
+$("newSearch").onclick = () => {
+  const { train, shap, opt, sim } = searchNodes;
+  if (!train || job) return;
+  save();
+  const y = Math.max(...g.n.map((n) => n.y + box(n).h)) + 145;
+  function attach(t, origin, x, dy = 0) {
+    const n = { id: uid++, t, x, y: y + dy, ...([9, 10].includes(t) ? settings : {}) };
+    g.n.push(n);
+    g.e.push([origin.id, n.id]);
+    return n;
+  }
+  const explain = sim || (!opt && !shap) ? attach(10, train, 135) : shap;
+  const best = !sim && opt ? opt : attach(9, explain, 500);
+  const verify = attach(1, best, 865);
+  attach(4, verify, 1230);
+  attach(2, verify, 1230, 270);
+  searchId = sel = verify.id;
+  canvas();
+  render();
+  const rect = extent([explain, best, verify, ...children(g, verify.id)].filter(Boolean).map(box));
+  z = Math.min(1.15, (board.clientWidth - 130) / rect.w, (board.clientHeight - 215) / rect.h);
+  X = (board.clientWidth + 62 - z * rect.w) / 2 - rect.x * z;
+  Y = (board.clientHeight - z * rect.h) * 0.6 - rect.y * z;
+  view();
+  showMode("search");
+  msg("已连接训练 #" + (train.id + 1) + "。点击「仿真验证」即可按顺序完成缺少的步骤。");
+};
+for (const [field, key] of [
+  ["engineModel", "model"],
+  ["topK", "top"],
+  ["span", "span"],
+  ["budget", "budget"],
+]) {
+  $(field).onchange = (e) => {
+    const n = key === "model" ? searchNodes.shap || searchNodes.opt : searchNodes.opt;
+    if (!n) return;
+    const value = +e.target.value;
+    try {
+      validateSettings({ ...n, [key]: value });
+      save();
+      n[key] = value;
+      refresh();
+    } catch (err) {
+      toast(err.message);
+      syncSearch();
+    }
+  };
+}
+for (const [button, key] of [
+  ["explain", "shap"],
+  ["optimize", "opt"],
+  ["verify", "sim"],
+]) {
+  $(button).onclick = () => {
+    const n = searchNodes[key];
+    if (!n) return toast("请先添加验证分支");
+    showMode("search");
+    run([n.id]);
+  };
+}
+
 function syncPanel() {
   const current = get(sel),
     src = root(g, sel);
@@ -289,6 +462,7 @@ function syncPanel() {
     target && children(g, target.id).length ? "定位峰值验证" : "添加峰值验证分支";
   $("scan").disabled = !target || !!job;
   syncModels();
+  syncSearch();
   $("all").disabled = !!job;
   if (!job)
     $("run").innerHTML =
@@ -399,10 +573,23 @@ function graphic(n) {
         "",
         n.count + " 条样本 · 拉丁超立方采样",
         "等待训练模型",
+        "等待上游模型 · 最大化耦合效率",
+        "设计变量 · 全局贡献排名",
       ][n.t],
     );
 
+  if (n.t === 9) return searchPlot(d);
+  if (n.t === 10) return shapPlot(d);
   if (n.t === 1) return rays(d.ray);
+  if (n.t === 4 && d.optimizationId)
+    return bars(
+      [
+        ["原始", d.baseline, percentText(d.baseline)],
+        ["候选", d.expected, percentText(d.expected)],
+        ["仿真验证", d.eff, percentText(d.eff)],
+      ],
+      "耦合效率 · " + (d.trace || "独立验证"),
+    );
   if (n.t === 2) return spots(d.spot);
   if (n.t === 3) return scanPlot(d);
   if (n.t === 4)
@@ -1056,10 +1243,10 @@ function render() {
         head(n) +
         body(n) +
         handles(n) +
-        ([1, 2, 3, 4, 5, 7, 8].includes(n.t)
+        ([1, 2, 3, 4, 5, 7, 8, 9, 10].includes(n.t)
           ? '<button class="port in" title="输入 · 拖回上游输出"></button>'
           : "") +
-        ([0, 1, 3, 5, 7].includes(n.t)
+        ([0, 1, 3, 5, 7, 9, 10].includes(n.t)
           ? '<button class="port out" title="输出 · 拖到下游节点"></button>'
           : "") +
         (sel === n.id
@@ -1167,7 +1354,11 @@ function lines() {
       h = q.y + (q.h || 0) / 2,
       d = Math.max(58, Math.abs(q.x - x) * 0.45),
       s = "M" + x + " " + y + " C" + (x + d) + " " + y + " " + (q.x - d) + " " + h + " " + q.x + " " + h;
-    if (q.t === 7 && p.t === 0 && q.x < x && q.y > p.y + p.h + 140) {
+    if (
+      ((q.t === 7 && p.t === 0) || ([9, 10].includes(q.t) && p.t === 5)) &&
+      q.x < x &&
+      q.y > p.y + p.h + 140
+    ) {
       const middle = q.y - 45;
       s =
         "M" +
@@ -1346,6 +1537,7 @@ function add(t, p, copy) {
   if (t === 0 && !copy) n.r = sample?.project.surfaces[2].radius_mm ?? 4.088;
   if (t === 3 && !copy) Object.assign(n, defaults);
   if (t === 7 && !copy) Object.assign(n, dataDefaults);
+  if ([9, 10].includes(t) && !copy) Object.assign(n, settings);
   g.n.push(n);
   const upstream = copy && parent(g, copy.id);
   if (upstream) g.e.push([upstream.id, n.id]);
@@ -1387,7 +1579,7 @@ function action(a, id, e) {
       ["恢复默认尺寸", () => resetSize(n)],
       ["定位节点", () => focus(n)],
       ["复制节点", () => action("copy", id)],
-      ...([0, 1, 3, 5, 7].includes(n.t) ? [["复制实验分支", () => cloneBranch(n.id)]] : []),
+      ...([0, 1, 3, 5, 7, 9, 10].includes(n.t) ? [["复制实验分支", () => cloneBranch(n.id)]] : []),
       [
         "断开全部连线",
         () => {
@@ -1750,6 +1942,42 @@ function progressText(text, value = 0) {
   meter.style.width = clamp(100 * value, 0, 100) + "%";
 }
 function summary(d) {
+  if (d.kind === "shap")
+    return (
+      d.modelId +
+      " · " +
+      d.sampleCount +
+      " 个样本 · 平均 |SHAP|（" +
+      (d.target === "coupling_loss_db" ? "损耗 dB" : "耦合效率") +
+      "）\n" +
+      d.ranks.map((r, i) => i + 1 + ". " + label(r.path) + "　" + r.value.toPrecision(4)).join("\n")
+    );
+  if (d.kind === "optimization")
+    return (
+      d.modelId +
+      " · " +
+      (d.kept ? "保留基准方案" : "候选方案") +
+      " · 耦合效率 " +
+      percentText(d.baseline) +
+      " → " +
+      percentText(d.eff) +
+      "\n" +
+      d.changes.map((c) => label(c.path) + "　" + c.from + " → " + c.to + " mm").join("\n") +
+      (d.warnings.length ? "\n" + d.warnings.join("；") : "")
+    );
+  if (d.kind === "simulation" && d.optimizationId)
+    return (
+      verification(d) +
+      "\n验证来源 " +
+      d.optimizationId +
+      " · " +
+      Object.keys(d.candidate).length +
+      " 项参数 · " +
+      d.trace +
+      "\n验证与候选效率差 " +
+      Math.abs(d.eff - d.expected).toExponential(2)
+    );
+
   if (d.kind === "dataset")
     return (
       d.datasetId +
@@ -1823,17 +2051,23 @@ function summary(d) {
 }
 function fingerprint(id) {
   return JSON.stringify(
-    ancestors(g, id).map(({ id, t, r, lower, upper, points, count, seed, probe }) => [
-      id,
-      t,
-      r,
-      lower,
-      upper,
-      points,
-      count,
-      seed,
-      probe,
-    ]),
+    ancestors(g, id).map(
+      ({ id, t, r, lower, upper, points, count, seed, probe, model, top, span, budget }) => [
+        id,
+        t,
+        r,
+        lower,
+        upper,
+        points,
+        count,
+        seed,
+        probe,
+        model,
+        top,
+        span,
+        budget,
+      ],
+    ),
   );
 }
 async function run(
@@ -1880,7 +2114,7 @@ async function run(
 }
 async function execute(task, prefix) {
   const { kind, radius } = task;
-  const request = snapshot(sample, radius);
+  const request = snapshot(sample, radius, task.candidate);
   job = task;
   refresh();
   progressText(prefix + titles[kind]);
@@ -1906,11 +2140,13 @@ async function execute(task, prefix) {
     (get(task.nodeId) ? name(get(task.nodeId)) : titles[kind]) +
       " · " +
       task.id +
-      (kind === "training"
-        ? "\n训练数据 · " + task.datasetId
-        : kind === "scan"
-          ? "\n" + task.lower + " – " + task.upper + " mm · " + task.points + " 点"
-          : "\nL2 = " + radius.toFixed(3) + " mm"),
+      (task.modelId
+        ? "\n上游模型 · " + task.modelId
+        : kind === "training"
+          ? "\n训练数据 · " + task.datasetId
+          : kind === "scan"
+            ? "\n" + task.lower + " – " + task.upper + " mm · " + task.points + " 点"
+            : "\nL2 = " + radius.toFixed(3) + " mm"),
   );
   let state;
   while (true) {
@@ -1964,6 +2200,7 @@ async function connect() {
     if (stored) {
       if (!stored.mlVersion) for (const n of stored.g.n) if (n.t === 5) n.builtin = true;
       mlId = stored.mlId;
+      searchId = stored.searchId;
       validate(stored.g);
       g = stored.g;
       uid = Math.max(stored.uid, ...g.n.map((n) => n.id + 1));
@@ -2005,7 +2242,10 @@ async function connect() {
         }
         const state = await api("jobs/" + encodeURIComponent(task.id));
         if (state.status === "completed")
-          outputs.set(id, { ...task, ...(await result(task, snapshot(sample, task.radius), state)) });
+          outputs.set(id, {
+            ...task,
+            ...(await result(task, snapshot(sample, task.radius, task.candidate), state)),
+          });
       } catch {
         msg("无法恢复 " + name(get(id)) + "，请重新运行。");
       }
@@ -2052,6 +2292,9 @@ function send(s) {
     msg("已更改半径，运行仿真后更新结果。");
   } else if (/整理|排版/.test(s)) arrange();
   else if (/扫描/.test(s)) $("scan").click();
+  else if (/SHAP|解释/i.test(s)) $("explain").click();
+  else if (/验证/.test(s)) $("verify").click();
+  else if (/优化/.test(s)) $("optimize").click();
   else if (/预测/.test(s)) $("predict").click();
   else if (/数据集/.test(s)) $("generate").click();
   else if (/训练/.test(s)) $("train").click();
@@ -2060,7 +2303,10 @@ function send(s) {
     if (sim) run([sim.id]);
     else msg("请先连接光路仿真节点");
   } else if (/运行/.test(s)) run();
-  else msg("本地指令支持运行仿真、扫描 L2、生成数据集、联合训练、模型预测、半径改为 4.1 mm、整理画布。");
+  else
+    msg(
+      "本地指令支持运行仿真、扫描 L2、生成数据集、联合训练、模型预测、SHAP 分析、智能优化、仿真验证、半径改为 4.1 mm、整理画布。",
+    );
 }
 $("send").onclick = () => send($("promptBox").value);
 $("promptBox").onkeydown = (e) => {
@@ -2076,10 +2322,18 @@ $("fresh").onclick = () => {
 $("commands").onclick = (e) =>
   menu(
     e,
-    ["运行仿真", "扫描 L2", "生成数据集", "联合训练", "模型预测", "半径改为 4.1 mm", "整理画布"].map((s) => [
-      s,
-      () => send(s),
-    ]),
+    [
+      "运行仿真",
+      "扫描 L2",
+      "生成数据集",
+      "联合训练",
+      "模型预测",
+      "SHAP 分析",
+      "智能优化",
+      "仿真验证",
+      "半径改为 4.1 mm",
+      "整理画布",
+    ].map((s) => [s, () => send(s)]),
   );
 
 $("more").onclick = (e) =>

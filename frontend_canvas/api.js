@@ -1,3 +1,4 @@
+import { writeCandidate, submitSearch, searchResult } from "./search.js";
 /* Backend client for the existing FastAPI job envelopes. Only use same-origin routes. */
 export async function api(route, body) {
   const response = await fetch("/api/v1/" + route, {
@@ -20,14 +21,16 @@ export async function loadProject() {
   return sample;
 }
 
-export function snapshot(sample, radius) {
+export function snapshot(sample, radius, candidate = {}) {
   const request = structuredClone(sample);
   request.request_id = crypto.randomUUID();
   request.project.surfaces[2].radius_mm = radius;
+  writeCandidate(request.project, candidate);
   return request;
 }
 
 export async function submit(task, request) {
+  if (["shap", "optimization"].includes(task.kind)) return submitSearch(api, task, request);
   if (task.kind === "dataset") {
     const prepared = await api("datasets/generation/prepare", {
       project: request.project,
@@ -114,6 +117,7 @@ export async function result(task, request, status) {
     };
   }
   const data = await api("jobs/" + id + "/result");
+  if (["shap", "optimization"].includes(task.kind)) return searchResult(task, data, request.project);
   if (task.kind === "dataset") {
     if (
       !data.dataset_id ||
