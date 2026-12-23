@@ -1,1 +1,0 @@
-This plugin does not support raise()

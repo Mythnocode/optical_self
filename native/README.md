@@ -99,9 +99,3 @@ native\build.bat            # 需要 MinGW-w64 g++（仓库宿主已有 8.1.0）
 真实 Web 序列生成任务 `job-3bc1d93e5c4a` 完成，manifest 显示150个样本均
 `cpp_native`，14有效 /136失败，序列CSV已导出。目标50未达到，不能将部分
 有效数据宣称为50个有效系统。
-
-2026-10-02 的 Windows 安装包已包含同一份 DLL（SHA256
-`6ab259003daf527db3dd9d3b5565af77342a3482806e44507b8be3641996566d`），
-无需用户安装 C++ 编译器。安装后的实际任务 `job-1e69eeb75777` 产生8有效/17尝试，
-17个最终样本均记录 `cpp_native`，与开发环境参考的输入、标签、质量判断一致。
-DLL 未重新编译；详见 `docs/migration/desktop-packaging.md`。
