@@ -5,7 +5,7 @@ import { snapshot, submit, result, api } from "./api.js";
 import { scanPlot, spots } from "./charts.js";
 
 const sample = JSON.parse(
-  readFileSync(new URL("../frontend_web/src/domain/default-simulation.json", import.meta.url)),
+  readFileSync(new URL("./default-simulation.json", import.meta.url)),
 );
 test("changing L2 leaves the source and other surfaces intact", () => {
   const payload = snapshot(sample, 4.122);

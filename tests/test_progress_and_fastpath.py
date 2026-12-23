@@ -18,16 +18,6 @@ from backend.optical_ml_app.jobs.progress import (
 from backend.optical_ml_app.jobs.task_manager import TaskManager
 from backend.optical_ml_app.storage.filesystem_job_repository import FileJobRepository
 from backend.optical_ml_app.storage.result_bundle import load_result_bundle, save_result_bundle
-from frontend_pyside.core.types import LensSurface, ProjectSnapshot
-from frontend_pyside.features.simulation.form_state import SimulationFormState
-from frontend_pyside.features.simulation.payloads import build_simulation_payload
-from frontend_pyside.shared.task_display import friendly_job_stage, terminal_progress
-from frontend_pyside.presets.demo_780nm_four_lens import (
-    DEFAULT_RECEIVER_MFD_UM,
-    DEFAULT_WAVELENGTH_NM,
-    FOUR_LENS_SURFACES,
-    PROJECT_NAME,
-)
 from optical_runtime import create_optical_simulation_engine
 from optical_runtime.request_compiler import compile_simulation_context
 from optical_core.physics.geometric.solvers.compact_batch_raytrace import compact_trace_support
@@ -35,31 +25,13 @@ from optical_core.physics.geometric.solvers.trace_options import TraceOptions
 from shared_contracts.simulation import SimulationRequest
 
 
-def _project() -> ProjectSnapshot:
-    # Fast-path tests exercise the uncoated geometric kernel explicitly.  The
-    # shipped high-coupling demo carries a real multilayer coating and is
-    # correctly routed through the full coating-aware tracer.
-    surface_specs = []
-    for item in FOUR_LENS_SURFACES:
-        spec = dict(item)
-        spec["coating"] = "无"
-        spec["type_parameters"] = {}
-        surface_specs.append(spec)
-    return ProjectSnapshot(
-        name=PROJECT_NAME,
-        wavelength_nm=DEFAULT_WAVELENGTH_NM,
-        receiver_mfd_um=DEFAULT_RECEIVER_MFD_UM,
-        surfaces=[LensSurface(**item) for item in surface_specs],
-    )
-
-
 def _request(*, full_trace: bool = False, polarization: bool = False) -> SimulationRequest:
-    payload = build_simulation_payload(
-        _project(),
-        SimulationFormState(),
-        request_id=f"fastpath-test-{full_trace}-{polarization}",
-        random_seed=42,
-    )
+    payload = json.loads(Path("frontend_canvas/default-simulation.json").read_text(encoding="utf-8"))
+    payload["random_seed"] = 42
+    for surface in payload["project"]["surfaces"]:
+        surface["coating_layers"] = []
+        surface["metadata"]["type_parameters"] = {}
+        surface["metadata"]["coating_preset"] = ""
     payload["precision"] = "preview"
     options = dict(payload.get("options", {}) or {})
     if full_trace:
@@ -146,9 +118,8 @@ def test_default_aspheric_plane_system_is_compact_trace_eligible_but_pose_falls_
     )
     assert compact_trace_support(context.scene.system, trace_options).supported is True
 
-    project = _project()
-    project.surfaces[0].type_parameters["decenter_x_mm"] = 0.05
-    payload = build_simulation_payload(project, SimulationFormState(), request_id="posed-fallback")
+    payload = request.model_dump()
+    payload["project"]["surfaces"][0]["decenter_x_mm"] = 0.05
     posed = compile_simulation_context(SimulationRequest.model_validate(payload))
     posed_options = posed.canonical_trace_options(posed.scene.options.get("hybrid", {}))
     posed_trace_options = replace(
@@ -183,15 +154,6 @@ def test_compact_trace_matches_full_trace_for_preview_formal_result(polarization
         else:
             assert np.array_equal(left, right), key
 
-
-
-def test_frontend_progress_contract_uses_100_only_for_completed_and_names_tail_stages():
-    assert terminal_progress("running", 1.0) == 99
-    assert terminal_progress("failed", 1.0) == 99
-    assert terminal_progress("completed", 0.12) == 100
-    assert friendly_job_stage("result.materializing") == "正在整理结果"
-    assert friendly_job_stage("result.local_ready") == "正式结果已生成，正在完成存档"
-    assert friendly_job_stage("result.persisting") == "正在保存结果"
 
 
 def test_full_fallback_trace_reports_intermediate_real_progress():
@@ -230,26 +192,6 @@ def test_stored_npz_result_bundle_round_trips_exactly(tmp_path: Path, monkeypatc
     assert np.array_equal(restored, values)
     on_disk = json.loads((tmp_path / "result_manifest.json").read_text(encoding="utf-8"))
     assert on_disk["array_compression"] == "stored"
-
-
-def test_task_context_translates_backend_progress_stage_for_users():
-    from frontend_pyside.state.task_context import TaskContext
-
-    context = TaskContext()
-    row = context.upsert_backend_job(
-        {
-            "job_id": "job-stage-friendly",
-            "job_type": "simulation",
-            "status": "running",
-            "progress": 0.25,
-            "stage": "optical_engine.trace.running",
-            "result_available": False,
-        }
-    )
-    assert row is not None
-    assert row["note"] == "正在进行光线追迹"
-    assert row["progress"] == 25
-
 
 
 def test_task_manager_get_status_returns_atomic_copy(tmp_path):
@@ -308,94 +250,3 @@ def test_result_bundle_size_does_not_publish_result_before_completed(tmp_path: P
     item = next(row for row in repo.list_jobs(limit=10) if row["job_id"] == running.job_id)
     assert item["status"] == "completed"
     assert item["result_available"] is True
-
-
-def test_task_context_rejects_out_of_order_progress_and_result_availability_regressions():
-    from frontend_pyside.state.task_context import TaskContext
-
-    context = TaskContext()
-    first = context.upsert_backend_job({
-        "job_id": "job-out-of-order",
-        "job_type": "training",
-        "status": "running",
-        "progress": 1.0,
-        "stage": "result.persisting",
-        "result_available": False,
-    })
-    assert first is not None
-    # Running 100% is contradictory; the display contract reserves 100 for a
-    # confirmed terminal success state.
-    assert first["status"] == "运行中"
-    assert first["progress"] == 99
-    assert first["result_available"] is False
-
-    stale = context.upsert_backend_job({
-        "job_id": "job-out-of-order",
-        "job_type": "training",
-        "status": "running",
-        "progress": 0.35,
-        "stage": "worker.ready",
-        "result_available": False,
-    })
-    assert stale is not None
-    assert stale["progress"] == 99
-
-    completed = context.upsert_backend_job({
-        "job_id": "job-out-of-order",
-        "job_type": "training",
-        "status": "completed",
-        "progress": 1.0,
-        "stage": "completed",
-        "result_available": True,
-    })
-    assert completed is not None
-    assert completed["status"] == "已完成"
-    assert completed["progress"] == 100
-    assert completed["result_available"] is True
-
-    delayed_running = context.upsert_backend_job({
-        "job_id": "job-out-of-order",
-        "job_type": "training",
-        "status": "running",
-        "progress": 0.35,
-        "stage": "worker.ready",
-        "result_available": False,
-    })
-    assert delayed_running is not None
-    assert delayed_running["status"] == "已完成"
-    assert delayed_running["progress"] == 100
-    assert delayed_running["result_available"] is True
-
-
-def test_monotonic_progress_reducer_prevents_ws_http_progress_disagreement():
-    from frontend_pyside.shared.task_display import MonotonicProgress, stable_progress_text
-
-    tracker = MonotonicProgress()
-    job_id = "job-progress-race"
-    assert tracker.value(job_id, "running", 0.35) == 35
-    # A newer WebSocket event advances to the worker ceiling.
-    assert tracker.value(job_id, "running", 1.0) == 99
-    # A delayed HTTP poll must not make either the bar or text go back to 35%.
-    merged = tracker.value(job_id, "running", 0.35)
-    assert merged == 99
-    assert stable_progress_text("running", merged / 100.0) == "进度 99%"
-    assert tracker.value(job_id, "completed", 1.0) == 100
-
-
-def test_persisted_simulation_result_emits_terminal_frontend_state():
-    from PySide6.QtTest import QSignalSpy
-    from frontend_pyside.app.bootstrap import create_app_context
-    from frontend_pyside.features.simulation.controller import SimulationController
-
-    controller = SimulationController(create_app_context(), object())
-    controller._multipath = True  # keep this unit test independent of result-cache merging
-    controller.current_job_id = "job-terminal-state"
-    controller.current_task_id = ""
-    controller.last_project_payload = {}
-    spy = QSignalSpy(controller.stateChanged)
-
-    controller._accept_result({"status": "completed", "converged": True})
-
-    states = [str(spy.at(index)[0]) for index in range(spy.count())]
-    assert "completed" in states
-    assert controller.current_job_id == ""

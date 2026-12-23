@@ -14,16 +14,3 @@ def test_bilstm_artifact_persists_point_level_evaluation_contract():
     assert '"evaluation": artifact["evaluation"]' in service
     assert '"training_history": artifact["history"]' in service
     assert '"training_curve_label": "验证 MSE（标准化）"' in service
-
-
-def test_training_result_exposes_reference_charts_and_shap_distribution():
-    jobs = Path("frontend_pyside/app/workbench_jobs.py").read_text(encoding="utf-8")
-    model_document = Path("frontend_pyside/modules/model/documents.py").read_text(encoding="utf-8")
-    explainability = Path("frontend_pyside/modules/explainability/documents.py").read_text(encoding="utf-8")
-
-    assert '"kind": "validation_scatter"' in jobs
-    assert '"kind": "residual"' in jobs
-    assert '"kind": "histogram"' in jobs
-    assert '"reference_y": test_metrics.get("rmse")' in jobs
-    assert '"残差分布"' in model_document
-    assert '"SHAP分布图"' in explainability

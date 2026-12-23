@@ -8,6 +8,8 @@ TraceBundle，并对比引擎端到端的耦合指标。
 
 from __future__ import annotations
 
+import json
+
 import os
 from pathlib import Path
 import sys
@@ -17,16 +19,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frontend_pyside.api.payloads import serialize_project
-from frontend_pyside.core.shiboken_guard import harden_shiboken_signature_hook
-from frontend_pyside.features.simulation.form_state import SimulationFormState
-from frontend_pyside.state.project_context import default_project
 from optical_core.physics.geometric.solvers.native_trace import native_available
 from optical_runtime import create_optical_simulation_engine
 from optical_runtime.request_compiler import compile_simulation_context
 from shared_contracts.simulation import SimulationRequest
 
-harden_shiboken_signature_hook()
 
 pytestmark = pytest.mark.skipif(
     not native_available(), reason="native optical core DLL 未编译"
@@ -40,7 +37,7 @@ def _build_request() -> SimulationRequest:
     from shared_contracts.project import ProjectSnapshot
 
     snapshot = ProjectSnapshot.model_validate(
-        serialize_project(default_project(), SimulationFormState())
+        json.loads(Path("frontend_canvas/default-simulation.json").read_text(encoding="utf-8"))["project"]
     )
     targets = paired_coupling_targets(["coupling_loss_db"])
     return SimulationRequest(

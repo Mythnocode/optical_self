@@ -1,12 +1,11 @@
 from __future__ import annotations
 
+import json
+
 from pathlib import Path
 from types import SimpleNamespace
 
 from backend.optical_ml_app.application.dataset_service import DatasetApplicationService
-from frontend_pyside.api.payloads import serialize_project
-from frontend_pyside.features.simulation.form_state import SimulationFormState
-from frontend_pyside.state.project_context import default_project
 from machine_learning.datasets.generator import dataset_simulation_options
 from shared_contracts.project import ProjectSnapshot
 
@@ -34,7 +33,7 @@ def test_dataset_has_no_total_timeout_but_keeps_stall_guard() -> None:
 
 def test_dataset_uses_bounded_standard_coupling_and_omits_result_viewer_arrays() -> None:
     project = ProjectSnapshot.model_validate(
-        serialize_project(default_project(), SimulationFormState())
+        json.loads(Path("frontend_canvas/default-simulation.json").read_text(encoding="utf-8"))["project"]
     )
     options = dataset_simulation_options(project)["hybrid"]
 
@@ -49,7 +48,7 @@ def test_dataset_uses_bounded_standard_coupling_and_omits_result_viewer_arrays()
 
 def test_dataset_precision_changes_the_actual_hybrid_profile() -> None:
     project = ProjectSnapshot.model_validate(
-        serialize_project(default_project(), SimulationFormState())
+        json.loads(Path("frontend_canvas/default-simulation.json").read_text(encoding="utf-8"))["project"]
     )
 
     preview = dataset_simulation_options(project, "preview")["hybrid"]

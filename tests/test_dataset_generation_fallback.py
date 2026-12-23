@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from machine_learning.datasets.generator import DatasetGenerator
-from frontend_pyside.features.machine_learning.dataset_configuration import (
+from shared_presentation.dataset_configuration import (
     build_dataset_parameters,
 )
 from shared_contracts.datasets import DatasetGenerationRequest, ParameterDefinition

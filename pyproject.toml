@@ -16,7 +16,7 @@ dependencies = {file = ["requirements/requirements.txt"]}
 where = ["."]
 include = [
   "backend*",
-  "frontend_pyside*",
+  "shared_presentation*",
   "help_runtime*",
   "machine_learning*",
   "optical_core*",

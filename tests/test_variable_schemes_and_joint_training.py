@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from machine_learning.datasets.variable_schemes import resolve_lens_bindings, resolve_variable_scheme
-from frontend_pyside.features.machine_learning.dataset_configuration import build_dataset_parameters
+from shared_presentation.dataset_configuration import build_dataset_parameters
 from shared_contracts.training import JointTrainingRequest
 
 
@@ -42,10 +45,8 @@ def test_presets_resolve_only_effective_surface_variables():
 
 
 def test_planar_back_surfaces_are_not_fake_design_variables():
-    from frontend_pyside.state.project_context import default_project
-    from frontend_pyside.api.payloads import serialize_project
 
-    project = serialize_project(default_project())
+    project = json.loads(Path("frontend_canvas/default-simulation.json").read_text(encoding="utf-8"))["project"]
     scheme = resolve_variable_scheme(project, lens_count=4, include_conic=True)
     assert len(scheme.design_variable_paths) == 12
     assert not any("surfaces[1].radius_mm" in path for path in scheme.design_variable_paths)

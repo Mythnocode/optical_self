@@ -24,7 +24,7 @@ from typing import Any
 from .teaching_coordinates import AXIS_HEIGHT_MM
 
 
-ASSET_DIR = Path(__file__).resolve().parents[1] / "frontend_pyside" / "features" / "teaching_v2" / "assets"
+ASSET_DIR = Path(__file__).resolve().parents[1] / "resources" / "teaching_assets"
 BODY_ASSET_KEYS = (
     "laser",
     "isolator",
