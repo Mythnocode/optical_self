@@ -120,6 +120,18 @@
         </div>
       </section>
       <footer>
+        <div class="row" id="aiBar">
+          <button id="aiSetup" title="配置大模型 API">模型设置</button>
+          <select class="grow" id="aiMode" aria-label="助手执行模式">
+            <option value="local">本地指令</option>
+            <option value="confirm">AI · 逐步确认</option>
+            <option value="auto">AI · 自动执行</option>
+          </select>
+          <button id="aiStop" hidden>停止</button>
+        </div>
+        <div id="aiReview" hidden><div id="aiStep"></div>
+          <button id="aiApprove" class="black">确认执行</button> <button id="aiReject">拒绝并停止</button>
+        </div>
         <textarea id="promptBox" placeholder="本地指令，如「扫描 L2」" aria-label="本地指令"></textarea>
         <div class="row">
           <button id="commands" title="快捷指令"><i>plus</i></button
@@ -132,6 +144,16 @@
   </main>
   <div id="menu" class="panel" hidden></div>
   <div id="toast" hidden></div>
+  <dialog id="aiSettings">
+    <div class="row"><strong class="grow">接入大模型</strong><button id="aiClose">关闭</button></div>
+    <p>使用兼容 OpenAI Chat Completions 的服务。只有在 AI 模式发送消息时，才会将对话、当前系统参数和结果摘要发给所选服务。自动执行可能产生多次调用和计算费用。</p>
+    <select id="aiProfiles" aria-label="切换本页模型配置" hidden></select>
+    <label>API 根地址<input type="url" id="aiBase" placeholder="https://api.openai.com/v1" autocomplete="off"></label>
+    <label>API Key · 仅在本页内存中保留<input id="aiKey" type="password" autocomplete="off" placeholder="本机免密服务可留空"></label>
+    <label>模型名称<div class="row"><input class="grow" id="aiModel" list="aiModels" placeholder="可手动输入模型 ID"><datalist id="aiModels"></datalist><button id="aiList">获取模型</button></div></label>
+    <div id="aiNotice" role="status"></div>
+    <div class="row"><button id="aiClear">清除全部配置</button><div class="grow"></div><button id="aiTest">测试连接</button><button class="black" id="aiApply">启用模型</button></div>
+  </dialog>
   <dialog id="viewer">
     <div class="head">
       <span class="grow" id="chartTitle"></span><button id="imageCopy">复制图片</button

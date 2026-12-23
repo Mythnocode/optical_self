@@ -51,6 +51,10 @@ def main(portable_dir=None):
             if not native_available():
                 raise RuntimeError("The copied optical native library failed to load.")
         from backend.optical_ml_app.main import app
+        sys.path.append(str(ROOT))
+        from canvas_ai import install
+
+        install(app, port)
 
         @app.get("/", include_in_schema=False)
         def home():

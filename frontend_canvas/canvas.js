@@ -17,6 +17,8 @@ import {
   fork,
 } from "./flow.js";
 import { label, settings, validateSettings } from "./search.js";
+import { prepare, actions } from "./agent.js";
+import { setupAssistant } from "./assistant.js";
 import { shapPlot, searchPlot } from "./charts.js";
 import icons from "./icons.js";
 const $ = (id) => document.getElementById(id),
@@ -2103,6 +2105,7 @@ async function run(
     }
     progressText("已完成 · " + queue.ids.length + " 个计算任务", 1);
     toast("计算完成");
+    return true;
   } catch (err) {
     progressText("执行停止");
     msg(err.message + (job?.id ? " · " + job.id : ""));
@@ -2137,6 +2140,10 @@ async function execute(task, prefix) {
     const reply = await submit(task, request);
     if (!reply.job_id) throw Error("任务编号为空");
     task.id = reply.job_id;
+    if (task.cancel) {
+      await api("jobs/" + encodeURIComponent(task.id) + "/cancel", {});
+      throw Error("任务已取消");
+    }
   }
   queue.current = task;
   persist();
@@ -2302,12 +2309,108 @@ $("run").onclick = async () => {
 };
 $("all").onclick = () => run(g.n.filter((n) => n.t === 0).map((n) => n.id));
 $("scan").onclick = () => (scanId != null ? run([scanId]) : toast("请先连接扫描节点"));
+// AI can only invoke typed graph edits and the same queue used by the canvas.
+let aiRunning = false;
+function aiStamp() {
+  return JSON.stringify([g, sourceId, scanId, mlId, searchId, sel, [...outputs].map(([id,d]) => [id,d.id,d.signature])]);
+}
+function ensureCanvas(stamp) {
+  if (!sample || connecting || job || queue) throw Error("请等待画布连接和当前任务完成。");
+  if (aiStamp() !== stamp) throw Error("画布或当前分支已变化，请重新发送指令。");
+}
+function aiContext() {
+  const src = get(sourceId);
+  if (!src) throw Error("请先添加或选择光学系统。");
+  return {
+    system: tag(src), radius: src.r, selected: sel == null ? null : sel + 1,
+    nodes: subtree(g,src.id).filter(id => kinds[get(id).t]).map(id => {
+      const n = get(id), d = read(g,id,outputs);
+      const { lower,upper,points,count,seed,probe,model,top,span,budget } = n;
+      return { node:name(n), upstream:parent(g,id).id+1, lower,upper,points,count,seed,probe,model,top,span,budget,
+        result:d ? summary(d).slice(0,950) : null, efficiency:d?.eff };
+    }),
+  };
+}
+function stepText(n) {
+  const details = {
+    3: n.lower+"–"+n.upper+" mm，"+n.points+" 点",
+    7: n.count+" 条样本，种子 "+n.seed,
+    8: n.probe ? "预测 L2 "+n.probe+" mm" : "跟随系统半径",
+    9: "前 "+n.top+" 项，±"+n.span+"%，预算 "+n.budget,
+    10: n.model ? "XGBoost" : "随机森林",
+  };
+  return name(n) + (details[n.t] ? " · "+details[n.t] : "");
+}
+async function perform(step,approve,signal) {
+  const stamp = aiStamp();
+  ensureCanvas(stamp);
+  const search = ["shap","verify","optimize","experiment"].includes(step.action) &&
+    (ancestors(g,sel).some(n => [9,10].includes(n.t)) || !$("searchControls").hidden);
+  const train = search ? searchNodes.train : mlNodes.train;
+  const state = {graph:g,uid,source:sourceId,scan:scanId,
+    data:train ? parent(g,train.id)?.id : mlNodes.data?.id, train:train?.id,
+    prediction:mlNodes.prediction?.id, shap:searchNodes.shap?.id, opt:searchNodes.opt?.id,
+    bottom:Math.max(...g.n.map(n=>n.y+box(n).h))};
+  const plan = prepare(state,step,outputs);
+  const find = id => plan.graph.n.find(n => n.id === id);
+  const title = tag(get(sourceId))+" · "+actions[step.action]+" · L2 "+find(sourceId).r+" mm";
+  const sequence = plan.ids.map(id=>stepText(find(id)));
+  const changes = plan.graph.n.length - g.n.length;
+  await approve(title + (changes ? " · 新增 "+changes+" 个节点" : "") +
+    (sequence.length ? "\n"+sequence.join(" → ") : "") +
+    (sequence.length > 1 ? "\n本步执行 "+sequence[0] : ""));
+  signal.throwIfAborted();
+  ensureCanvas(stamp);
+  if (step.action === "arrange") { arrange(); return "已整理"; }
+  if (JSON.stringify(g) !== JSON.stringify(plan.graph)) {
+    save();
+    g = plan.graph;
+    uid = plan.uid;
+  }
+  sel = plan.selected;
+  canvas();
+  render();
+  if (changes) fit();
+  persist();
+  const results = [];
+  for (const [index,id] of plan.ids.entries()) {
+    const before = aiStamp();
+    if (index) await approve(tag(get(sourceId))+" · "+stepText(get(id)));
+    signal.throwIfAborted();
+    ensureCanvas(before);
+    const branch = JSON.stringify([g,sourceId,scanId,mlId,searchId,sel]);
+    aiRunning = true;
+    try {
+      const ok = await run([], {ids:[id], signatures:[fingerprint(id)], index:0, current:null});
+      signal.throwIfAborted();
+      const d = read(g,id,outputs);
+      if (!ok || !d) throw Error("任务未完成，已停止后续步骤。");
+      if (branch !== JSON.stringify([g,sourceId,scanId,mlId,searchId,sel]))
+        throw Error("实验过程中画布已更改。");
+      results.push(stepText(get(id))+" "+summary(d)+(d.eff == null ? "" : " 耦合效率="+d.eff));
+    } finally { aiRunning = false; }
+  }
+  const report = results.join("\n") || tag(get(sourceId))+" · 已完成，L2 "+get(sourceId).r+" mm";
+  if (!results.length) msg(report);
+  persist();
+  return report;
+}
+const assistant = setupAssistant({
+  msg, perform, stamp:aiStamp, context:aiContext, ensure:ensureCanvas,
+  cancel() {
+    if (!aiRunning || !job) return;
+    if (!job.id && job.kind !== "prediction") job.cancel = true;
+    else $("run").click();
+  },
+});
 function send(s) {
+  if (assistant.busy()) return toast("请先停止当前 AI 实验");
   s = s.trim();
   if (!s) return;
   $("promptBox").value = "";
   msg(s, true);
   canvas();
+  if (assistant.enabled()) return assistant.ask(s);
   let match = s.match(/(?:半径|改为|设为|调整到)[^0-9-]*(-?\d+(?:\.\d+)?)/);
   if (match) {
     let r = +match[1];
@@ -2344,6 +2447,7 @@ $("promptBox").onkeydown = (e) => {
   }
 };
 $("fresh").onclick = () => {
+  assistant.reset();
   chat.replaceChildren();
   $("promptBox").focus();
 };
@@ -2392,7 +2496,7 @@ $("toggle").onclick = () => {
 };
 window.onresize = () => fit(false);
 window.onkeydown = (e) => {
-  if ($("viewer").open) return;
+  if ($("viewer").open || $("aiSettings").open) return;
   if (e.target.tagName === "SELECT") return;
   if (e.key === "Escape" && !$("menu").hidden) {
     $("menu").hidden = true;

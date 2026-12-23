@@ -48,6 +48,7 @@ def pack_runtime():
 def pack_app():
     with ZipFile(APP, 'w', ZIP_DEFLATED) as z:
         z.write(ROOT / 'run_canvas.py','run_canvas.py')
+        z.write(ROOT / 'canvas_ai.py','canvas_ai.py')
         for path in (ROOT / 'frontend_canvas').iterdir():
             if path.suffix in ('.css','.js','.html','.json','.txt') and not path.name.endswith('.test.js'):
                 z.write(path, path.relative_to(ROOT))
@@ -68,7 +69,7 @@ def compile_launcher():
         source = source.replace('__' + key + 'HASH__', key_hash)
     (BUILD / 'Launcher.cs').write_text(source,encoding='utf-8-sig')
     csc = Path(os.environ['SystemRoot']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-    target = ROOT / 'dist' / 'OpticalCanvas-CPP-x64.exe'
+    target = ROOT / 'dist' / 'OpticalCanvas-AI-CPP-x64.exe'
     target.parent.mkdir(exist_ok=True)
     subprocess.run([str(csc), '/nologo', '/target:winexe', '/platform:x64', '/optimize+',
                     '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',

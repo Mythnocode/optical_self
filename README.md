@@ -1,18 +1,36 @@
-**[下载 OML-Canva v1.0 免安装 EXE（Windows x64，约 313 MB）](https://github.com/Mythnocode/optical_self/releases/download/v1.0/OpticalCanvas-CPP-x64.exe)** · [版本说明与 SHA-256 校验值](https://github.com/Mythnocode/optical_self/releases/tag/v1.0)
+**[下载 OML-Canva v1.1 免安装 EXE（Windows x64，约 313 MB）](https://github.com/Mythnocode/optical_self/releases/download/v1.1/OpticalCanvas-AI-CPP-x64.exe)** · [版本说明与 SHA-256 校验值](https://github.com/Mythnocode/optical_self/releases/tag/v1.1)
 
 # OML-Canva 光学仿真无限画布
 
 OML-Canva 把光学系统、仿真、参数扫描和机器学习模型放在同一张画布上。连接节点就能建立实验流程，复制分支可以保留原方案，方便并排比较光路、点列图和耦合效率。
 
-v1.0 以 **780 nm 四透镜耦合系统**为模板。画布上可直接调整第二片透镜（L2）的前表面半径，范围为 3.5–5 mm。模型实验可以同时研究四片透镜的 8 个设计变量。当前版本暂不支持自由搭建任意镜组。
+**v1.1 新增 AI 实验助手。** 你可以用自然语言描述实验目标，让助手创建并连接节点、运行计算、读取结果，再根据结果继续操作。无需接入大模型也能使用原有的画布和本地指令。
+
+当前版本以 **780 nm 四透镜耦合系统**为模板。画布上可直接调整第二片透镜（L2）的前表面半径，范围为 3.5–5 mm。模型实验可以同时研究四片透镜的 8 个设计变量。当前版本暂不支持自由搭建任意镜组。
 
 ## 启动免安装版
 
-1. 下载页面顶部的 `OpticalCanvas-CPP-x64.exe`，双击运行。建议使用 Windows 10/11 x64，系统盘预留至少 2 GB 空间。程序内置 Python、C++ 追迹内核和 CPU 版机器学习依赖。
+1. 下载页面顶部的 `OpticalCanvas-AI-CPP-x64.exe`，双击运行。建议使用 Windows 10/11 x64，系统盘预留至少 2 GB 空间。程序内置 Python、C++ 追迹内核和 CPU 版机器学习依赖。
 2. 首次启动会解压运行环境。服务就绪后默认浏览器会自动打开画布。若未弹出，点击启动器里的「打开画布」，或访问 [本机画布](http://127.0.0.1:8017/canvas/)。
 3. 计算时可以最小化启动器。任务完成后，点击「停止并退出」关闭本地服务。只关浏览器标签页会保留后台服务。
 
-> v1.0 的 EXE 尚未进行数字签名。可在 [GitHub Release](https://github.com/Mythnocode/optical_self/releases/tag/v1.0) 查看文件校验值。只需下载 EXE，无需下载源码包。
+> v1.1 的 EXE 尚未进行数字签名。可在 [GitHub Release](https://github.com/Mythnocode/optical_self/releases/tag/v1.1) 查看文件校验值。只需下载 EXE，无需下载源码包。
+
+## AI 实验助手
+
+从 [v1.0](https://github.com/Mythnocode/optical_self/releases/tag/v1.0) 升级时，请先在旧启动器中点击「停止并退出」，再启动新版。两个版本共用本机 8017 端口。
+
+1. 打开画布右下角「模型设置」，填写兼容 OpenAI Chat Completions 的 API 根地址、密钥和模型名称。可点击「获取模型」或手动填写模型 ID，再点「测试连接」和「启用模型」。
+2. 在输入框上方选择执行模式。启用模型后默认使用「AI · 逐步确认」。可随时切换模式或点击「停止」。
+3. 试着发送「复制当前分支，先做基准仿真，再生成 50 条有效样本，训练模型，用 SHAP 排名前 4 的变量优化，预算 30，最后用独立仿真验证并比较耦合效率。」
+
+| 模式 | 执行方式 |
+| --- | --- |
+| 本地指令 | 无需 API。例如输入「扫描 L2」即可按当前设置运行。 |
+| AI · 逐步确认 | 先查看计划、参数和新增节点，再逐项确认计算。拒绝会停止后续流程。 |
+| AI · 自动执行 | 助手直接执行实验步骤，读取实际结果并继续规划。切回逐步确认后，下一步会等待确认。 |
+
+密钥只在当前页面内存中保存，刷新后需重新配置。使用 AI 时，所选服务会收到近期对话、当前光学系统参数和结果摘要，可能产生费用。详见[助手说明](frontend_canvas/README.md#ai-实验助手)。
 
 ## 第一次实验：比较两种 L2 半径
 
@@ -25,6 +43,7 @@ v1.0 以 **780 nm 四透镜耦合系统**为模板。画布上可直接调整第
 
 | 想做什么 | 在画布上如何操作 |
 | --- | --- |
+| 用自然语言完成实验 | 在[AI 实验助手](#ai-实验助手)中描述目标，让助手从参数设置、训练和优化一路执行到独立仿真验证。 |
 | 比较多个方案 | 点击「复制分支」，分别修改参数。选择「运行全部光学系统」可依次运行各系统的光学分支。 |
 | 自定义计算流程 | 从节点输出圆点拖到下游输入，双击连线断开。运行结果节点时，画布会按需补算上游任务。 |
 | 训练和预测 | 在「模型实验」中点击「运行预测」，依次生成数据集、训练随机森林和 XGBoost、预测耦合效率。修改「预测 L2」可复用已训练的模型。 |
@@ -58,4 +77,4 @@ py -3.12 -m venv .venv
 - 安装 Node.js 22 或更新版本后，运行 `npm test` 检查画布逻辑。日常运行画布无需 Node.js。
 - 在虚拟环境中安装 pytest 后，运行 `.\.venv\Scripts\python.exe -m pytest -q` 检查后端。
 - 执行 `python package_canvas.py` 生成普通源码包，添加 `--native` 可包含已导入的加速后端。两种源码包都需要另装 Python。
-- 生成 Windows 单文件 EXE 需要专用的 Python 3.12 x64 虚拟环境、`.canvas-runtime`、Visual Studio 的 VC143 x64 CRT 和 .NET Framework 编译器。运行 `.\.venv\Scripts\python.exe build_portable.py`，产物位于 `dist\OpticalCanvas-CPP-x64.exe`。
+- 生成 Windows 单文件 EXE 需要专用的 Python 3.12 x64 虚拟环境、`.canvas-runtime`、Visual Studio 的 VC143 x64 CRT 和 .NET Framework 编译器。运行 `.\.venv\Scripts\python.exe build_portable.py`，产物位于 `dist\OpticalCanvas-AI-CPP-x64.exe`。

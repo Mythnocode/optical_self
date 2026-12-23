@@ -911,3 +911,16 @@ article .graphic {
   font-size: 13px;
   padding: 6px 3px;
 }
+#aiBar { margin-bottom:8px; gap:5px; }
+#aiBar select { min-width:0; padding:5px; border:1px solid #ddd; border-radius:8px; background:white; }
+#aiBar button, #aiReview button, #aiSettings button { width:auto; height:auto; padding:6px 9px; border-radius:8px; white-space:nowrap; font-size:13px; }
+#aiBar #aiStop { color:#a12d25; background:#fff1ee; }
+#aiReview { padding:9px; background:#eef5f4; border-radius:10px; margin-bottom:8px; font-size:13px; }
+#aiStep { white-space:pre-wrap; max-height:115px; overflow:auto; margin-bottom:8px; }
+#aiSettings { width:min(450px,92vw); border:1px solid #ddd; border-radius:18px; padding:24px; color:#222; }
+#aiSettings::backdrop { background:#14272e55; }
+#aiSettings label { display:block; font-size:13px; margin:14px 0; }
+#aiSettings input { display:block; width:100%; min-width:0; padding:9px; margin-top:5px; border:1px solid #ccc; border-radius:8px; }
+#aiSettings p, #aiNotice { color:#526466; font-size:13px; line-height:1.65; margin:12px 0; overflow-wrap:anywhere; }
+#aiSettings strong { font-size:18px; }
+#aiProfiles { width:100%; padding:8px; border-radius:8px; border:1px solid #ccc; }
