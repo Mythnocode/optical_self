@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent
 RUNTIME = ROOT / ".canvas-runtime"
 
 
-def main(portable_dir=None):
+def main(portable_dir=None, *, port=None, data_dir=None):
     if portable_dir is not None:
         import threading
         import time
@@ -19,13 +19,13 @@ def main(portable_dir=None):
             raise RuntimeError("Missing bundled native runtime")
     accelerated = (RUNTIME / "manifest.json").is_file()
     engine = RUNTIME if accelerated else ROOT
-    port = 8017 if accelerated else 8016
+    port = port or (8017 if accelerated else 8016)
     os.chdir(engine)
     sys.path.insert(0, str(engine))
     os.environ["OPTICAL_BACKEND_PORT"] = str(port)
     if accelerated:
         # Never share job recovery or cached results with the original service.
-        os.environ["USER_DATA_DIR"] = str((portable_dir or ROOT) / "user_data" / "canvas-native")
+        os.environ["USER_DATA_DIR"] = str(data_dir or (portable_dir or ROOT) / "user_data" / "canvas-native")
         os.environ["OPTICAL_NATIVE_DLL"] = str(engine / "native/build/optical_native.dll")
         os.environ["OPTICAL_NATIVE"] = "1"
         from backend.optical_ml_app.import_safety import sanitize_stdlib_shadowing_paths
@@ -34,6 +34,10 @@ def main(portable_dir=None):
     else:
         os.environ.setdefault("USER_DATA_DIR", str(ROOT / "user_data" / "canvas"))
 
+    # Keep one native/BLAS thread per independent sample in spawned workers.
+    from backend.optical_ml_app.runtime_env import configure_native_thread_limits
+    configure_native_thread_limits()
+    os.environ.setdefault("OPTICAL_NATIVE_THREADS", "1")
     import uvicorn
     from fastapi.responses import FileResponse, RedirectResponse
     from fastapi.staticfiles import StaticFiles
@@ -55,6 +59,11 @@ def main(portable_dir=None):
         from canvas_ai import install
 
         install(app, port)
+        from canvas_dataset import install as install_dataset
+        install_dataset(app)
+        import json
+        from canvas_bilstm import install as install_bilstm
+        install_bilstm(app, json.loads((ROOT / "frontend_canvas/default-simulation.json").read_text("utf8")))
 
         @app.get("/", include_in_schema=False)
         def home():
@@ -68,7 +77,14 @@ def main(portable_dir=None):
         def runtime():
             return {"copied_backend": accelerated, "native_loaded": accelerated}
 
-        app.mount("/canvas", StaticFiles(directory=ROOT / "frontend_canvas", html=True))
+        class CanvasFiles(StaticFiles):
+            async def get_response(self, path, scope):
+                response = await super().get_response(path, scope)
+                # Releases share a loopback origin, so revalidate even on a warm browser cache.
+                response.headers["Cache-Control"] = "no-cache"
+                return response
+
+        app.mount("/canvas", CanvasFiles(directory=ROOT / "frontend_canvas", html=True))
         print(f"Canvas http://127.0.0.1:{port}/canvas/  backend={engine}", flush=True)
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port))
         if portable_dir is not None:

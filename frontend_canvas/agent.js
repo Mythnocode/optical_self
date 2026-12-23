@@ -1,4 +1,4 @@
-import { children, node, defaults, dataDefaults, executionPlan, validate, read, fork } from "./flow.js";
+import { sequenceDefaults, children, node, defaults, dataDefaults, executionPlan, validate, read, fork } from "./flow.js";
 import { settings } from "./search.js";
 
 const radius = [3.5, 5],
@@ -6,7 +6,16 @@ const radius = [3.5, 5],
   seed = [0, 2147483647, true];
 const scan = { lower: radius, upper: radius, points: [5, 41, true] };
 const search = { model: [0, 1, true], top: [1, 8, true], budget: [30, 500, true], span: [0.1, 5] };
+const sequenceData = {count:[20,2000,true],seed:[0,1000000000,true]};
+const sequenceTrain = {...sequenceData,epochs:[1,300,true]};
+const ga = {...sequenceTrain,population:[4,100,true],generations:[1,100,true],span:search.span,surrogate:[0,2,true]};
 const schemas = {
+  bilstm_dataset:sequenceData,
+  bilstm_train:sequenceTrain,
+  bilstm_predict:{...sequenceTrain,probe:radius},
+  bilstm_ga:ga,
+  bilstm_verify:ga,
+  bilstm_experiment:{...ga,probe:radius},
   fork: {},
   radius: { radius },
   simulate: {},
@@ -22,6 +31,12 @@ const schemas = {
   arrange: {},
 };
 export const actions = {
+  bilstm_dataset:"生成 BiLSTM 序列数据",
+  bilstm_train:"同一数据集训练 BiLSTM、RF 和 XGBoost",
+  bilstm_predict:"三模型预测对比",
+  bilstm_ga:"遗传算法优化",
+  bilstm_verify:"高精度验证遗传优化方案",
+  bilstm_experiment:"BiLSTM 全流程实验",
   fork: "复制当前系统及分支",
   radius: "修改 L2 半径",
   simulate: "基准仿真",
@@ -44,21 +59,32 @@ export const prompt = `你是 OML-Canva 光学实验助手。用用户语言回�
 ${JSON.stringify(actions)}
 ${JSON.stringify(schemas)}
 radius 必填 radius，单位 mm。fork 后在副本上工作。peak 会扫描并使用峰值独立仿真。predict 的 probe 只用于预测。
+用户指定 BiLSTM、三模型对比、遗传算法或 GA，或当前 activeModel 为 BiLSTM 且未指定其他模型时，使用 bilstm_ 系列动作。bilstm_predict 自动在同一划分上训练并比较 BiLSTM、RF 和 XGBoost。bilstm_experiment 一步完成数据生成、三模型训练、预测、遗传优化和高精度仿真验证，自动复用有效上游。默认 80 轮、种群 24、12 代，span 是百分数，probe 仅用于预测。surrogate 指定 GA 模型，0=BiLSTM，1=RF，2=XGBoost。三模型分别优化用三次 bilstm_verify，依次指定 surrogate。模型未通过验证时停止优化，不得绕过。普通 simulate 采样设置与训练不同，不能混作精度对照。BiLSTM 不支持 SHAP。
+普通 RF/XGB 分支用户要求运行预测时，返回 {"reply":"将运行当前分支的预测","steps":[{"action":"predict"}]}。未指定半径时沿用预测节点设置，未要求对照时不要额外仿真。不要在 JSON 前后加说明，不要把步骤写进 reply。仅在收到真实执行结果后才能报告完成。
 experiment 自动完成数据集→训练→SHAP→优化→独立仿真验证，尽量用一个 experiment 步骤。verify 自动补齐缺失上游。默认 160 样本，model 1=XGBoost，0=随机森林；top 为变量数，span 为百分数，budget 为评估预算。只使用列出的动作和字段，不要返回代码。区分耦合效率与总效率，预测值须仿真验证。`;
 
 export function parseReply(text) {
-  const clean = text
-    .trim()
-    .replace(/^\x60{3}(?:json)?\s*/i, "")
-    .replace(/\s*\x60{3}$/, "");
-  if (!clean.startsWith("{")) return { reply: text, steps: [] };
+  // Some providers prepend a sentence before the final JSON envelope.
+  // Never pick an arbitrary object out of prose, arrays or multiple plans.
+  const raw = text.trim();
+  const start = raw.indexOf("{");
+  if (start < 0) return { reply: raw, steps: [] };
+  const prefix = raw.slice(0, start).replace(/\x60{3}(?:json)?\s*$/i, "").trim();
+  const clean = raw.slice(start).replace(/\s*\x60{3}$/, "");
+  if (prefix && !/"steps"\s*:/.test(clean)) return { reply: raw, steps: [] };
+  if (prefix && /示例|举例|例如|不要执行|不执行|仅展示|\bexample\b|do not execute/i.test(prefix))
+    return { reply: raw, steps: [] };
+  if (prefix && (/[\[\]}\x60]/.test(prefix) || !/"reply"\s*:/.test(clean)))
+    throw Error("模型计划格式不明确，未执行。");
   let data;
   try {
     data = JSON.parse(clean);
   } catch {
     throw Error("模型指令 JSON 不完整，未执行。");
   }
-  const { reply = "", steps = [] } = data;
+  const { reply = prefix, steps = [] } = data;
+  if (prefix && (!Object.hasOwn(data, "steps") || !Object.hasOwn(data, "reply")))
+    throw Error("未找到独立的操作计划，未执行。");
   if (typeof reply !== "string" || !Array.isArray(steps) || steps.length > 10 || (!reply && !steps.length))
     throw Error("模型计划无效，未执行。");
   for (const step of steps) {
@@ -86,10 +112,12 @@ export function prepare(state, step, outputs) {
     target = src;
   if (src?.t !== 0) throw Error("请先添加光学系统。");
   const { action, ...args } = step;
+  const seq = action.startsWith("bilstm_");
+  let prediction;
   const row = state.bottom + 135;
   let column = 0;
   function attach(up, t, preferred) {
-    const choices = children(graph, up.id).filter((n) => n.t === t);
+    const choices = children(graph, up.id).filter((n) => n.t === t && (t !== 7 || (!!n.seq === seq && !state.newSeq)));
     const found = choices.find((n) => n.id === preferred) || choices[0];
     if (found) return found;
     const n = {
@@ -99,6 +127,16 @@ export function prepare(state, step, outputs) {
       y: row,
       ...(t === 3 ? defaults : t === 7 ? dataDefaults : [9, 10].includes(t) ? settings : {}),
     };
+    if(seq && [5,7,8,9].includes(t)) {
+      n.seq=true;
+      if(t===5) n.epochs=sequenceDefaults.epochs;
+      if(t===9) Object.assign(n,{model:0,population:sequenceDefaults.population,generations:sequenceDefaults.generations});
+    }
+    if (seq) {
+      const [col, dy] = {7:[0,170],5:[1,170],8:[2,0],9:[2,330],1:[3,330],2:[4,175],4:[4,495]}[t];
+      n.x = 140 + 405 * col;
+      n.y = row + dy;
+    }
     graph.n.push(n);
     graph.e.push([up.id, n.id]);
     return n;
@@ -109,7 +147,16 @@ export function prepare(state, step, outputs) {
     attach(sim, 4);
     return sim;
   }
-  if (action === "fork") {
+  if (seq) {
+    const data=attach(src,7,state.data);
+    const train=attach(data,5,state.train);
+    prediction=attach(train,8,state.prediction);
+    const opt=attach(train,9,state.opt);
+    const sim=simulation(opt);
+    for (const [n,keys] of [[data,["count","seed"]],[train,["epochs"]],[prediction,["probe"]],[opt,["population","generations","span","surrogate"]]])
+      for(const key of keys) if(key in args) n[key]=args[key];
+    target=({bilstm_dataset:data,bilstm_train:train,bilstm_predict:prediction,bilstm_ga:opt})[action] ?? sim;
+  } else if (action === "fork") {
     const id = fork(graph, src.id, () => uid++, row - Math.min(...graph.n.map((n) => n.y)));
     target = node(graph, id);
   } else if (action === "radius") src.r = +args.radius.toFixed(3);
@@ -141,7 +188,7 @@ export function prepare(state, step, outputs) {
   const ids =
     target.t === 0
       ? []
-      : executionPlan(graph, [target.id], outputs).filter(
+      : executionPlan(graph, action==="bilstm_experiment" ? [prediction.id,target.id] : [target.id], outputs).filter(
           (id) => !(action === "peak" && node(graph, id).t === 3 && read(graph, id, outputs)),
         );
   return { graph, uid, selected: target.id, ids };

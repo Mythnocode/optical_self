@@ -1,3 +1,4 @@
+import os
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -7,7 +8,7 @@ from canvas_ai import install
 
 
 @pytest.fixture
-def canvas(monkeypatch):
+def canvas(monkeypatch, tmp_path):
     requests = []
 
     def provider(request):
@@ -19,7 +20,7 @@ def canvas(monkeypatch):
         return httpx.Response(401, text="secret")
 
     app = FastAPI()
-    install(app, 8017)
+    install(app, 8017, profile_path=tmp_path / "profiles.dat")
     original = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(provider), **kw))
     origin = "http://127.0.0.1:8017"
@@ -45,3 +46,40 @@ def test_block_foreign_origins_and_unsafe_config(canvas):
     assert client.post("/canvas-ai/models", json={"base": "https://example.org"},
                        headers={"Origin": "https://example.org"}).status_code == 403
     assert not calls
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows DPAPI")
+def test_encrypted_profiles_and_endpoint_binding(canvas, tmp_path):
+    client, calls = canvas
+    path = tmp_path / "profiles.dat"
+
+    def update(action, **kwargs):
+        response = client.post("/canvas-ai/profiles", json=dict(action=action, **kwargs))
+        assert response.status_code == 200
+        assert "sample-key" not in response.text
+        return response.json()
+
+    params = {"base": "https://example.org/v1", "model": "model-X"}
+    first = update("save", **params, name="one", key="sample-key-1")["active"]
+    second = update("save", **params, name="two", key="sample-key-2")["active"]
+    assert first != second
+    assert all(value not in path.read_bytes() for value in (b"sample-key", b"example.org", b"model-X"))
+    assert len(update("list")["profiles"]) == 2
+    saved = dict(**params, id=first, use_saved=True)
+    assert update("save", **saved, name="updated")["active"] == first
+    assert client.post("/canvas-ai/models", json=saved).status_code == 200
+    assert calls[-1].headers["Authorization"] == "Bearer sample-key-1"
+    assert client.post("/canvas-ai/models", json={**saved, "base": "https://other.example/v1"}).status_code == 409
+    assert len(calls) == 1
+    assert update("delete", id=second)["active"] == first
+    assert not update("clear")["profiles"]
+    assert not path.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows DPAPI")
+def test_unreadable_file_is_never_overwritten(canvas, tmp_path):
+    client, _ = canvas
+    path = tmp_path / "profiles.dat"
+    path.write_bytes(b"broken")
+    assert client.post("/canvas-ai/profiles", json={"action": "save"}).status_code == 500
+    assert path.read_bytes() == b"broken"

@@ -49,6 +49,10 @@ def pack_app():
     with ZipFile(APP, 'w', ZIP_DEFLATED) as z:
         z.write(ROOT / 'run_canvas.py','run_canvas.py')
         z.write(ROOT / 'canvas_ai.py','canvas_ai.py')
+        z.write(ROOT / 'canvas_profiles.py','canvas_profiles.py')
+        z.write(ROOT / 'canvas_bilstm.py','canvas_bilstm.py')
+        for name in ('canvas_fields.py', 'canvas_dataset.py', 'canvas_models.py', 'native/build/canvas_fields.dll'):
+            z.write(ROOT / name, name)
         for path in (ROOT / 'frontend_canvas').iterdir():
             if path.suffix in ('.css','.js','.html','.json','.txt') and not path.name.endswith('.test.js'):
                 z.write(path, path.relative_to(ROOT))

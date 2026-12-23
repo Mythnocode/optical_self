@@ -119,6 +119,14 @@ export function bars(rows, title) {
   );
 }
 export function datasetPlot(d) {
+  if (d.seq)
+    return svg(
+      text(150, 28, d.valid + " / " + d.count + " 条有效序列", "middle", 17) +
+      text(150, 58, "4 片透镜 · 每片 11 个数值特征") +
+      text(150, 85, "8 个设计变量 · 失败 " + d.failed + " 次") +
+      text(150, 114, "L2 = " + d.radius.toFixed(3) + " mm · 训练时划分样本"),
+      125,
+    );
   const colors = ["#262628", "#5276e7", "#b8c4e2"];
   let offset = 12;
   const segments = d.split
@@ -182,7 +190,7 @@ export function searchPlot(d) {
             text(292, 64 + i * 21, to.toFixed(5), "end"),
         )
         .join("") +
-      text(150, y + 19, (d.model ? "XGBoost" : "随机森林") + " · 代理搜索 " + d.calls + " 次"),
+      text(150, y + 19, (d.seq ? "GA · "+d.population+" × "+d.generations : d.model ? "XGBoost" : "随机森林") + " · 代理搜索 " + d.calls + " 次"),
     y + 30,
   );
 }

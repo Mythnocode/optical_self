@@ -1,8 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { snapshot, submit, result, api } from "./api.js";
+import { snapshot, submit, result, api, datasetProgress } from "./api.js";
 import { scanPlot, spots } from "./charts.js";
+
+test("dataset live rate counts valid optical samples, not repeated attempts", () => {
+  const text = datasetProgress("dataset.optics:10:8:4000:4", 50);
+  assert.match(text, /8\/50.*80\.0%.*2\.0 条\/秒.*21 秒/);
+  assert.match(datasetProgress("dataset.optics:10:0:4000:4", 50), /估算中/);
+  assert.equal(datasetProgress("dataset.preparing", 50), "");
+  assert.equal(datasetProgress("dataset.optics:4:5:10:2", 50), "");
+});
 
 const sample = JSON.parse(
   readFileSync(new URL("./default-simulation.json", import.meta.url)),

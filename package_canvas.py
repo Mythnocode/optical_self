@@ -8,7 +8,11 @@ from import_canvas_runtime import PACKAGES, ROOT, RUNTIME, digest
 
 
 def build(native=False):
-    files = {ROOT / name for name in ("run_canvas.py", "canvas_ai.py", "import_canvas_runtime.py", "README.md", "start_canvas.cmd")}
+    files = {ROOT / name for name in ("run_canvas.py", "canvas_ai.py", "canvas_profiles.py", "import_canvas_runtime.py", "README.md", "start_canvas.cmd")}
+    files.add(ROOT / "canvas_bilstm.py")
+    files.update(ROOT / name for name in ("canvas_dataset.py", "canvas_fields.py", "canvas_models.py", "native/canvas_fields.cpp"))
+    if (ROOT / "native/build/canvas_fields.dll").exists():
+        files.add(ROOT / "native/build/canvas_fields.dll")
     for name in (*PACKAGES, "frontend_canvas"):
         source = ROOT / name
         if source.is_file():

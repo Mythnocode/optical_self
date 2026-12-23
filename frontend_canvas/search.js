@@ -128,6 +128,8 @@ export function searchResult(task, data, project) {
     candidate,
     changes,
     kept: !!meta.selected_best_is_baseline,
+    surrogateName:meta.surrogate_name,
+    selectedPrediction:meta.selected_prediction,
     calls: meta.surrogate_objective_calls ?? "—",
     warnings: data.warnings || [],
   };

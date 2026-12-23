@@ -1,4 +1,4 @@
-"""A stateless OpenAI-compatible transport for the loopback canvas."""
+"""OpenAI-compatible transport for the loopback canvas."""
 import json
 from urllib.parse import urlsplit
 
@@ -21,7 +21,10 @@ def endpoint(url):
     return url.rstrip("/").removesuffix("/chat/completions")
 
 
-def install(app, port):
+def install(app, port, *, profile_path=None):
+    from canvas_profiles import Profiles
+    profiles = Profiles(profile_path)
+
     @app.post("/canvas-ai/{operation}", include_in_schema=False)
     async def ask(operation: str, request: Request):
         host = request.headers.get("host")
@@ -29,14 +32,14 @@ def install(app, port):
                 or request.headers.get("origin") != f"http://{host}"
                 or request.headers.get("content-type", "").split(";")[0] != "application/json"):
             raise HTTPException(403, "仅允许本机画布调用")
-        if operation not in {"models", "chat"}:
+        if operation not in {"models", "chat", "profiles"}:
             raise HTTPException(404)
         try:
             payload = await request.json()
+            if operation == "profiles":
+                return profiles.update(payload, endpoint)
             url = endpoint(payload["base"].strip())
-            key = payload.get("key", "").strip()
-            if len(key) > 4096 or not all(32 < ord(c) < 127 for c in key):
-                raise ValueError()
+            key = profiles.key(payload, url)
             headers = {"Authorization": "Bearer " + key} if key else {}
             body = None
             if operation == "chat":

@@ -595,6 +595,22 @@ _DATASET_PRECISION_PROFILES: dict[str, dict[str, object]] = {
 }
 
 
+def _canvas_extent(project):
+    """Expand the receiver window for defocused beams, keeping imported grids fixed."""
+    import math
+    if project.receiver.mode_model != "imported":
+        try:
+            fields = derive_coupling_physics_features(project)
+            radius = float(fields["beam_radius_at_receiver_um"])
+            offset = float(fields["lateral_mismatch"]) * float(fields["fiber_mode_radius_um"])
+            extent = (4 * radius + offset) / 1000
+            if math.isfinite(extent):
+                return max(0.024, extent)
+        except (ValueError, ArithmeticError, TypeError, KeyError):
+            pass
+    return 0.024
+
+
 def dataset_simulation_options(
     project: ProjectSnapshot, precision: str = "standard", *, imported_mode: dict | None = None
 ) -> dict:
@@ -609,12 +625,15 @@ def dataset_simulation_options(
                 precision_key, _DATASET_PRECISION_PROFILES["standard"]
             )
         )
+        extent = _canvas_extent(project) if precision_key == "high" else 0.024
+        if extent > 0.024 + 1e-12:
+            profile["sampling_convergence_grid_sizes"] = (513, 1025)
         options["hybrid"] = {
             "prefer_native_trace": True,
             "wavelength_nm": project.source.wavelength_nm,
             "pupil_radius_mm": project.pupil_radius_mm,
-            "output_extent_x_mm": 0.024,
-            "output_extent_y_mm": 0.024,
+            "output_extent_x_mm": extent,
+            "output_extent_y_mm": extent,
             "propagation_model": "scaled_fresnel",
             "auto_expand_output": True,
             # Training consumes scalar metrics and derived physics features,

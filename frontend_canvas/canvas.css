@@ -369,8 +369,10 @@ textarea {
   padding: 5px;
   resize: none;
 }
-footer button.black {
-  border-radius: 50%;
+footer #send {
+  width: 38px;
+  height: 32px;
+  border-radius: 8px;
 }
 #toast {
   position: fixed;
@@ -739,6 +741,13 @@ article.picked .grip {
 #status {
   font-size: 13px;
 }
+#datasetRate {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #505969;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
 aside {
   overflow: auto;
 }
@@ -845,6 +854,17 @@ article .graphic {
   font-size: 13px;
   white-space: nowrap;
 }
+#seqForm {
+  margin-top: 8px;
+  align-items: center;
+}
+#seqForm label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#newSeq,
+#seqGA,
 #newML,
 #generate {
   border: 1px solid #ddd;
@@ -911,9 +931,26 @@ article .graphic {
   font-size: 13px;
   padding: 6px 3px;
 }
-#aiBar { margin-bottom:8px; gap:5px; }
-#aiBar select { min-width:0; padding:5px; border:1px solid #ddd; border-radius:8px; background:white; }
-#aiBar button, #aiReview button, #aiSettings button { width:auto; height:auto; padding:6px 9px; border-radius:8px; white-space:nowrap; font-size:13px; }
+#aiBar { margin-bottom: 8px; gap: 7px; }
+#aiBar select, #aiBar button {
+  height: 32px;
+  min-width: 0;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  color: #222;
+}
+#aiBar select {
+  appearance: none;
+  padding: 0 25px 0 10px;
+  background: white url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='m3 5 4 4 4-4' fill='none' stroke='%23555' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") right 8px center no-repeat;
+  cursor: pointer;
+}
+#aiSetup { background: #f4f4f5; }
+#aiSetup:hover { background: #eaeaea; }
+#aiBar select:hover, #aiSetup:hover { border-color: #bbb; }
+#aiBar button, #aiReview button, #aiSettings button { width:auto; padding:6px 9px; border-radius:8px; white-space:nowrap; font-size:13px; }
 #aiBar #aiStop { color:#a12d25; background:#fff1ee; }
 #aiReview { padding:9px; background:#eef5f4; border-radius:10px; margin-bottom:8px; font-size:13px; }
 #aiStep { white-space:pre-wrap; max-height:115px; overflow:auto; margin-bottom:8px; }
@@ -923,4 +960,10 @@ article .graphic {
 #aiSettings input { display:block; width:100%; min-width:0; padding:9px; margin-top:5px; border:1px solid #ccc; border-radius:8px; }
 #aiSettings p, #aiNotice { color:#526466; font-size:13px; line-height:1.65; margin:12px 0; overflow-wrap:anywhere; }
 #aiSettings strong { font-size:18px; }
-#aiProfiles { width:100%; padding:8px; border-radius:8px; border:1px solid #ccc; }
+#aiProfiles { min-width:0; padding:8px; border-radius:8px; border:1px solid #ccc; background:white; font-size:13px; }
+#aiNew, #aiDelete, #aiTest { background:#f4f4f5; border:1px solid #ddd; }
+#aiDelete:not(:disabled), #aiClear:not(:disabled) { color:#a12d25; }
+#aiSettings .row { gap:6px; }
+#aiSettings #aiClear { padding-inline:2px; }
+#aiNotice { max-height:65px; overflow:auto; }
+#aiSettings { max-height:92vh; overflow:auto; }

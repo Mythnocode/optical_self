@@ -1,4 +1,6 @@
 import {
+  checkSequence,
+  sequenceDefaults,
   kinds,
   defaults,
   parent,
@@ -17,8 +19,8 @@ import {
   fork,
 } from "./flow.js";
 import { label, settings, validateSettings } from "./search.js";
-import { prepare, actions } from "./agent.js";
-import { setupAssistant } from "./assistant.js";
+import { prepare, actions } from "./agent.js?v=plan2";
+import { setupAssistant } from "./assistant.js?v=1.1-profiles-plan2";
 import { shapPlot, searchPlot } from "./charts.js";
 import icons from "./icons.js";
 const $ = (id) => document.getElementById(id),
@@ -102,7 +104,7 @@ const original = JSON.stringify(g),
   path = (d, c = "#222", w = 1) =>
     '<path d="' + d + '" stroke="' + c + '" stroke-width="' + w + '" fill="none"/>',
   txt = (x, y, s) => '<text x="' + x + '" y="' + y + '" font-size="12" text-anchor="middle">' + s + "</text>";
-import { api, loadProject, snapshot, submit, result, predict } from "./api.js";
+import { api, loadProject, snapshot, submit, result, predict, datasetProgress } from "./api.js";
 import { projectKey, restoreWorkspace } from "./workspace.js";
 import { datasetPlot, lens, rays, spots, scanPlot, bars, percentText, empty } from "./charts.js";
 let sample;
@@ -129,7 +131,7 @@ function tag(n) {
   return src?.t === 0 ? "系统 " + (src.id + 1) : n.t === 5 && n.builtin ? "内置训练" : "未连接";
 }
 function name(n) {
-  return types[n.t] + " #" + (n.id + 1);
+  return (n.seq ? ({7:"序列数据集",5:"BiLSTM 训练",8:"BiLSTM 预测",9:"遗传算法优化"})[n.t] : types[n.t]) + " #" + (n.id + 1);
 }
 function persist() {
   if (!sample || connecting) return;
@@ -179,7 +181,7 @@ function syncModels() {
     }
   }
   const end = (p) => p.prediction ?? p.train ?? p.data;
-  const selected = paths.filter((p) => Object.values(p).includes(current));
+  const selected = paths.filter((p) => Object.values(p).includes(current) || (p.train && ancestors(g,sel).includes(p.train) && current?.t!==8));
   const choices = selected.length ? selected : paths;
   mlNodes = choices.find((p) => end(p).id === mlId) ?? choices[0] ?? {};
   mlId = end(mlNodes)?.id;
@@ -187,7 +189,7 @@ function syncModels() {
     ...paths.map(
       (p) =>
         new Option(
-          Object.values(p)
+          (p.data.seq?"BiLSTM · ":"RF/XGB · ")+Object.values(p)
             .map((n) => ["", "", "", "", "", "训练", "", "数据", "预测"][n.t] + (n.id + 1))
             .join(" → "),
           end(p).id,
@@ -197,13 +199,17 @@ function syncModels() {
   $("mlBranch").value = mlId ?? "";
   $("mlBranch").hidden = !paths.length;
   $("newML").disabled = sourceId == null || !!job;
-  $("newML").textContent = paths.length ? "＋ 分支" : "＋ 添加模型分支";
+  $("newSeq").disabled = $("newML").disabled;
   $("mlForm").hidden = !paths.length;
   const { data, train, prediction } = mlNodes;
   for (let id of ["count", "seed", "probe", "generate", "train", "predict"]) $(id).disabled = !!job || !data;
   $("train").disabled = !!job || !train;
   $("predict").disabled = $("probe").disabled = !!job || !prediction;
   if (!data) return;
+  $("seqForm").hidden = !data.seq;
+  $("epochs").disabled = $("seqGA").disabled = !!job || !train;
+  $("epochs").value = train?.epochs ?? "";
+  $("count").min = data.seq ? 20 : 50;
   $("count").value = data.count;
   $("seed").value = data.seed;
   $("probe").value = prediction?.probe ?? get(sourceId).r;
@@ -223,6 +229,32 @@ $("mlBranch").onchange = (e) => {
   mlId = +e.target.value;
   canvas();
   focus(get(mlId));
+};
+$("newSeq").onclick = () => {
+  if (job || !get(sourceId)) return;
+  const plan=prepare({graph:g,uid,source:sourceId,newSeq:true,bottom:Math.max(...g.n.map(n=>n.y+box(n).h))},{action:"bilstm_predict"},outputs);
+  save();
+  g=plan.graph;
+  uid=plan.uid;
+  sel=mlId=plan.selected;
+  canvas();
+  render();
+  fit();
+  persist();
+  msg("已连接 BiLSTM 序列分支。运行预测会自动生成数据并训练，进入遗传算法优化可调整种群和代数。");
+};
+$("seqGA").onclick = () => {
+  showMode("search");
+  if(searchNodes.opt) focus(searchNodes.opt);
+};
+$("epochs").onchange = e => {
+  const n=mlNodes.train;
+  if(!n?.seq || job) return;
+  try {
+    const epochs=e.target.valueAsNumber;
+    checkSequence({...n,epochs});
+    save(); n.epochs=epochs; refresh();
+  } catch(err) { toast(err.message); syncModels(); }
 };
 $("newML").onclick = () => {
   if (!get(sourceId)) return;
@@ -301,7 +333,8 @@ function syncSearch() {
     (n) => [10, 9, 5].includes(n.t) || (n.t === 1 && parent(g, n.id)?.t === 9),
   );
   const matches = chains.filter((p) => current && Object.values(p).includes(current));
-  const pool = matches.length ? matches : chains;
+  const linked = chains.filter(p=>p.train===mlNodes.train);
+  const pool = matches.length ? matches : linked.length ? linked : chains;
   searchNodes =
     pool.find((p) => tail(p).id === searchId) ?? pool.find((p) => p.train === mlNodes.train) ?? pool[0] ?? {};
   searchId = tail(searchNodes)?.id;
@@ -309,7 +342,7 @@ function syncSearch() {
     ...chains.map(
       (p) =>
         new Option(
-          "训练 #" +
+          (p.train.seq?"BiLSTM #":"训练 #") +
             (p.train.id + 1) +
             (p.shap ? " → SHAP" : "") +
             (p.opt ? " → 优化 #" + (p.opt.id + 1) : "") +
@@ -322,13 +355,25 @@ function syncSearch() {
   $("searchBranch").hidden = !chains.length;
   const { train, shap, opt, sim } = searchNodes,
     control = shap || opt;
+  const seq=!!train?.seq;
+  $("engineModel").hidden=$("explain").hidden=seq;
+  $("surrogate").hidden=!seq;
+  $("surrogate").value=opt?.surrogate??0;
+  $("surrogate").disabled=!!job||!opt;
+  for(const key of ["topK","budget"]) $(key).parentElement.hidden=seq;
+  for(const key of ["population","generations"]) {
+    $(key).parentElement.hidden=!seq;
+    $(key).disabled=!!job || !opt;
+    $(key).value=opt?.[key] ?? "";
+  }
+  $("optimize").textContent=seq?"遗传优化":"优化";
   $("newSearch").disabled = !!job || !train;
   $("newSearch").textContent = sim ? "＋ 分支" : control ? "补齐验证分支" : "＋ 验证分支";
   $("searchForm").hidden = !control;
   $("searchHint").textContent = !train
     ? "先在模型实验中添加数据集和训练节点。"
     : !control
-      ? "添加分支，按 SHAP 排名选择变量，优化后用独立光学仿真验证。"
+      ? train.seq ? "添加遗传算法优化与仿真验证分支" : "添加分支，按 SHAP 排名选择变量，优化后用独立光学仿真验证。"
       : !sim
         ? "补齐分支后可独立验证候选方案。"
         : shap
@@ -336,6 +381,8 @@ function syncSearch() {
           : "最大化耦合效率 · 搜索全部设计变量";
   if (!control) return;
   const fit = read(g, train.id, outputs);
+  if(seq && fit && !fit.allowed?.[opt?.surrogate??0])
+    $("searchHint").textContent="模型缺少合格的验证指标，优化已锁定。请重新训练或切换模型。";
   $("modelRef").textContent = fit?.modelIds?.[control.model] ?? "运行时自动训练";
   $("engineModel").value = control.model;
   $("engineModel").disabled = !!job;
@@ -350,6 +397,7 @@ function syncSearch() {
   $("explain").disabled = !!job || !shap;
   $("optimize").disabled = !!job || !opt;
   $("verify").disabled = !!job || !sim;
+  if(seq && fit && !fit.allowed?.[opt?.surrogate??0]) $("optimize").disabled=$("verify").disabled=true;
   const checked = read(g, sim?.id, outputs);
   if (checked?.optimizationId) $("searchHint").textContent = verification(checked);
 }
@@ -383,8 +431,9 @@ $("newSearch").onclick = () => {
     g.e.push([origin.id, n.id]);
     return n;
   }
-  const explain = sim || (!opt && !shap) ? attach(10, train, 135) : shap;
-  const best = !sim && opt ? opt : attach(9, explain, 500);
+  const explain = train.seq ? null : sim || (!opt && !shap) ? attach(10, train, 135) : shap;
+  const best = !sim && opt ? opt : attach(9, explain ?? train, 500);
+  if(train.seq && best!==opt) Object.assign(best,{seq:true,model:0,population:sequenceDefaults.population,generations:sequenceDefaults.generations});
   const verify = attach(1, best, 865);
   attach(4, verify, 1230);
   attach(2, verify, 1230, 270);
@@ -400,6 +449,7 @@ $("newSearch").onclick = () => {
   msg("已连接训练 #" + (train.id + 1) + "。点击「仿真验证」即可按顺序完成缺少的步骤。");
 };
 for (const [field, key] of [
+  ["population","population"], ["generations","generations"], ["surrogate","surrogate"],
   ["engineModel", "model"],
   ["topK", "top"],
   ["span", "span"],
@@ -410,6 +460,7 @@ for (const [field, key] of [
     if (!n) return;
     const value = +e.target.value;
     try {
+      if(n.seq) checkSequence({...n,[key]:value});
       validateSettings({ ...n, [key]: value });
       save();
       n[key] = value;
@@ -606,12 +657,22 @@ function graphic(n) {
   if (n.t === 7) return datasetPlot(d);
   if (n.t === 8) {
     const rows = d.estimates.map((e, i) => [
-      i ? "XGBoost" : "随机森林",
+      d.seq ? e.name??"BiLSTM" : i ? "XGBoost" : "随机森林",
       e.value ?? 0,
       e.error ? "不可用" : percentText(e.value),
     ]);
+    if (d.seq && d.estimates.length===1) {
+      const system = root(g, n.id);
+      const matches = g.n.filter(p => p.t === 8 && !p.seq && root(g, p.id) === system)
+        .map(p => read(g, p.id, outputs)).filter(p => p?.radius === d.radius);
+      if (matches.length === 1) {
+        matches[0].estimates.forEach((e,i) => {
+          if (!e.error) rows.push([i ? "XGBoost" : "随机森林", e.value, percentText(e.value)]);
+        });
+      }
+    }
     const eff = reference(d);
-    if (eff != null) rows.push(["仿真对照", eff, percentText(eff)]);
+    if (eff != null) rows.push([d.seq?"普通仿真":"仿真对照", eff, percentText(eff)]);
     return bars(
       rows,
       "耦合效率 · L2 " +
@@ -620,6 +681,17 @@ function graphic(n) {
         (d.estimates.some((e) => e.domain === false) ? " · 超域" : ""),
     );
   }
+  if (n.t===5 && d.comparison)
+    return bars(Object.entries(d.comparison).map(([key,item])=>[key,item.test.r2,item.test.r2.toFixed(4)]),
+      "同一测试集 R² · "+d.samples+" 条序列");
+  if (n.t === 5 && d.seq)
+    return bars(
+      [
+        ["测试 R²", d.scores[0], d.scores[0].toFixed(4)],
+        ["MAE", d.metrics.mae, d.metrics.mae.toFixed(4)],
+      ],
+      d.samples + " 条序列 · " + (d.scores[0] <= 0 ? "未优于均值基准" : "最多 " + d.epochs + " 轮"),
+    );
   if (n.t === 5)
     return bars(
       d.scores.map((v, i) => [
@@ -677,7 +749,7 @@ function resetSize(n) {
 let shown;
 function preview(n) {
   shown = n;
-  $("chartTitle").textContent = types[n.t];
+  $("chartTitle").textContent = name(n);
   $("largeChart").innerHTML = graphic(n).replaceAll("glass" + n.id, "largeLens");
   $("viewer").showModal();
 }
@@ -1941,10 +2013,23 @@ function refresh() {
   $("run").disabled = !!job && !job.id && job.kind !== "prediction";
 }
 function progressText(text, value = 0) {
+  $("datasetRate").hidden = true;
   status.textContent = text;
   meter.style.width = clamp(100 * value, 0, 100) + "%";
 }
 function summary(d) {
+  if (d.seq && d.kind === "training") {
+    const split = d.splitCounts;
+    if(d.comparison) return "共用训练 / 验证 / 测试 " + [split.train,split.validation,split.test].join(" / ") +
+      " · BiLSTM 最佳轮次 "+d.bestEpoch+"/"+d.epochsRun+"\n"+
+      Object.entries(d.comparison).map(([key,m],i)=>key+" · 测试 R² "+m.test.r2.toFixed(4)+
+        " · MAE "+(m.test.mae*100).toFixed(2)+" 个百分点 · 训练 "+m.fit_seconds.toFixed(3)+" 秒"+
+        (d.allowed[i]?"":" · 禁止 GA")).join("\n");
+    return "BiLSTM · " + d.modelIds[0] + " · " + d.samples + " 条序列" +
+      (split ? "\n训练 / 验证 / 测试 " + [split.train,split.validation,split.test].join(" / ") : "") +
+      "\n测试 R² " + d.scores[0].toFixed(4) + " · MAE " + d.metrics.mae.toFixed(5) +
+      (d.scores[0] <= 0 ? "\n模型未优于均值基准，请增加样本或调整轮数，并用仿真核验。" : "");
+  }
   if (d.kind === "shap")
     return (
       d.modelId +
@@ -1957,6 +2042,7 @@ function summary(d) {
     );
   if (d.kind === "optimization")
     return (
+      (d.surrogateName ? d.surrogateName+" · 高精度核验 · 所选方案预测 "+percentText(d.selectedPrediction)+"\n" : "") +
       d.modelId +
       " · " +
       (d.kept ? "保留基准方案" : "候选方案") +
@@ -1970,6 +2056,7 @@ function summary(d) {
     );
   if (d.kind === "simulation" && d.optimizationId)
     return (
+      (d.quantitative ? "与训练一致的高精度仿真 · " : "") +
       verification(d) +
       "\n验证来源 " +
       d.optimizationId +
@@ -1984,7 +2071,9 @@ function summary(d) {
   if (d.kind === "dataset")
     return (
       d.datasetId +
-      " · " +
+      (d.elapsedMs > 0 ? "\n" + d.workers + " 路并行 · " + (d.elapsedMs / 1000).toFixed(2) +
+        " 秒 · " + (1000 * d.valid / d.elapsedMs).toFixed(2) + " 条/秒 · 有效率 " +
+        (100 * d.valid / (d.valid + d.failed)).toFixed(1) + "%\n" : " · ") +
       d.valid +
       " 条有效，" +
       d.failed +
@@ -1994,16 +2083,16 @@ function summary(d) {
     );
   if (d.kind === "prediction")
     return (
-      (reference(d) == null ? "" : "同参数仿真耦合效率 " + percentText(reference(d)) + "\n") +
+      (reference(d) == null ? "" : (d.seq?"普通仿真（与训练采样不同） ":"同参数仿真耦合效率 ") + percentText(reference(d)) + "\n") +
       "L2 " +
       d.radius.toFixed(3) +
       " mm · 预测耦合效率\n" +
       d.estimates
         .map(
           (e, i) =>
-            (i ? "XGBoost" : "随机森林") +
+            (d.seq ? e.name??"BiLSTM" : i ? "XGBoost" : "随机森林") +
             " · " +
-            d.modelIds[i] +
+            d.modelIds[d.seq?0:i] +
             "\n" +
             (e.error || percentText(e.value) + (e.domain === false ? " · 超出训练域" : "")),
         )
@@ -2041,7 +2130,7 @@ function summary(d) {
     d.scores
       .map(
         (v, i) =>
-          (i ? "XGBoost" : "随机森林") +
+          (d.seq ? "BiLSTM" : i ? "XGBoost" : "随机森林") +
           " · " +
           d.modelIds[i] +
           "\n" +
@@ -2055,7 +2144,7 @@ function summary(d) {
 function fingerprint(id) {
   return JSON.stringify(
     ancestors(g, id).map(
-      ({ id, t, r, lower, upper, points, count, seed, probe, model, top, span, budget }) => [
+      ({ id, t, r, lower, upper, points, count, seed, probe, model, top, span, budget,seq,epochs,population,generations,surrogate }) => [
         id,
         t,
         r,
@@ -2069,6 +2158,7 @@ function fingerprint(id) {
         top,
         span,
         budget,
+        ...(seq?[seq,epochs,population,generations,surrogate]:[]),
       ],
     ),
   );
@@ -2160,7 +2250,7 @@ async function execute(task, prefix) {
             ? "\n" + task.lower + " – " + task.upper + " mm · " + task.points + " 点"
             : "\nL2 = " + radius.toFixed(3) + " mm"),
   );
-  let state;
+  let state, rateText = "";
   while (true) {
     state = await api("jobs/" + encodeURIComponent(task.id));
     let frac = state.progress || 0;
@@ -2171,6 +2261,11 @@ async function execute(task, prefix) {
         (task.cancel ? "取消中" : state.status === "queued" ? "排队中" : Math.round(frac * 100) + "%"),
       frac,
     );
+    if (kind === "dataset" && state.status === "running" && !task.cancel) {
+      rateText = datasetProgress(state.stage, task.count) || rateText;
+      $("datasetRate").textContent = state.stage === "dataset.writing" ? "正在保存数据集…" : rateText;
+      $("datasetRate").hidden = !$("datasetRate").textContent;
+    }
     if (["completed", "cancelled", "failed"].includes(state.status)) break;
     await new Promise((resolve) => setTimeout(resolve, 800));
   }
@@ -2266,7 +2361,7 @@ async function connect() {
       if (input(g, id, outputs)?.signature !== task.signature) continue;
       try {
         if (task.kind === "prediction") {
-          if (task.estimates?.length === 2) outputs.set(id, task);
+          if ((task.seq?[1,3]:[2]).includes(task.estimates?.length)) outputs.set(id, task);
           continue;
         }
         const state = await api("jobs/" + encodeURIComponent(task.id));
@@ -2322,11 +2417,11 @@ function aiContext() {
   const src = get(sourceId);
   if (!src) throw Error("请先添加或选择光学系统。");
   return {
-    system: tag(src), radius: src.r, selected: sel == null ? null : sel + 1,
+    activeModel:mlNodes.data?.seq?"BiLSTM":"RF/XGB", system: tag(src), radius: src.r, selected: sel == null ? null : sel + 1,
     nodes: subtree(g,src.id).filter(id => kinds[get(id).t]).map(id => {
       const n = get(id), d = read(g,id,outputs);
       const { lower,upper,points,count,seed,probe,model,top,span,budget } = n;
-      return { node:name(n), upstream:parent(g,id).id+1, lower,upper,points,count,seed,probe,model,top,span,budget,
+      return { node:name(n),seq:n.seq,surrogate:n.surrogate,epochs:n.epochs,population:n.population,generations:n.generations, upstream:parent(g,id).id+1, lower,upper,points,count,seed,probe,model,top,span,budget,
         result:d ? summary(d).slice(0,950) : null, efficiency:d?.eff };
     }),
   };
@@ -2336,7 +2431,8 @@ function stepText(n) {
     3: n.lower+"–"+n.upper+" mm，"+n.points+" 点",
     7: n.count+" 条样本，种子 "+n.seed,
     8: n.probe ? "预测 L2 "+n.probe+" mm" : "跟随系统半径",
-    9: "前 "+n.top+" 项，±"+n.span+"%，预算 "+n.budget,
+    5:n.seq?n.epochs+" 轮":"",
+    9: n.seq?["BiLSTM","RF","XGBoost"][n.surrogate??0]+" · 种群 "+n.population+"，"+n.generations+" 代，±"+n.span+"%":"前 "+n.top+" 项，±"+n.span+"%，预算 "+n.budget,
     10: n.model ? "XGBoost" : "随机森林",
   };
   return name(n) + (details[n.t] ? " · "+details[n.t] : "");

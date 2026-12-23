@@ -38,6 +38,8 @@ export function checkEdge(g, a, b) {
   if (subtree(g, b).includes(a)) throw Error("不能形成循环连线");
   if (!accepts[to.t]?.includes(from.t))
     throw Error("不兼容：系统 → 数据集 → 训练 → SHAP 或优化 → 仿真；训练也可接预测");
+  if ([5,8,9,10].includes(to.t) && !!from.seq !== !!to.seq)
+    throw Error("BiLSTM 序列分支与表格分支不能混接");
   if (parent(g, b)) throw Error("已有输入，请先双击旧连线断开");
 }
 export function validate(g) {
@@ -62,6 +64,7 @@ export function validate(g) {
     if (n.t === 0 && !(Number.isFinite(n.r) && n.r >= 3.5 && n.r <= 5)) throw Error("半径超出范围");
     if (n.t === 3) checkScan(n);
     if (n.t === 7) checkData(n);
+    if (n.seq) checkSequence(n);
     if ([9, 10].includes(n.t)) validateSettings(n);
     if (n.t === 8 && n.probe != null && !(Number.isFinite(n.probe) && n.probe >= 3.5 && n.probe <= 5))
       throw Error("预测半径超出范围");
@@ -124,7 +127,8 @@ function taskInput(g, id, outputs) {
       radius: source.r,
       count,
       seed,
-      signature: JSON.stringify([source.id, source.r, id, count, seed]),
+      ...(n.seq ? {seq:true} : {}),
+      signature: JSON.stringify([source.id, source.r, id, count, seed,...(n.seq?["sequence"]:[])]),
     };
   }
   if (n.t === 5 && !up && !n.builtin) return null;
@@ -138,7 +142,8 @@ function taskInput(g, id, outputs) {
       datasetId: data.datasetId,
       samples: data.valid,
       paths: data.paths,
-      signature: JSON.stringify([id, up.id, data.id, data.datasetId, data.signature]),
+      ...(n.seq ? {seq:true,epochs:n.epochs,seed:up.seed} : {}),
+      signature: JSON.stringify([id, up.id, data.id, data.datasetId, data.signature,...(n.seq?[n.epochs]:[])]),
     };
   }
   if (n.t === 9 || n.t === 10) {
@@ -151,7 +156,8 @@ function taskInput(g, id, outputs) {
       modelId = fit.modelIds[model];
     if (!modelId || (shap && shap.modelId !== modelId)) return null;
     const paths = shap ? shap.ranks.slice(0, n.top).map((r) => r.path) : fit.paths;
-    const params = n.t === 9 ? { budget: n.budget, span: n.span, top: n.top } : {};
+    const params = n.seq ? {seq:true,population:n.population,generations:n.generations,span:n.span,seed:fit.seed,surrogate:n.surrogate??0}
+      : n.t === 9 ? { budget: n.budget, span: n.span, top: n.top } : {};
     return {
       kind: kinds[n.t],
       nodeId: id,
@@ -173,6 +179,7 @@ function taskInput(g, id, outputs) {
       radius: best.candidate["surfaces[2].radius_mm"] ?? source.r,
       candidate: best.candidate,
       optimizationId: best.id,
+      quantitative: !!best.seq,
       baseline: best.baseline,
       expected: best.eff,
       signature: JSON.stringify([id, up.id, best.id, best.signature, best.candidate]),
@@ -185,6 +192,7 @@ function taskInput(g, id, outputs) {
     return {
       nodeId: id,
       kind: "prediction",
+      ...(n.seq ? {seq:true} : {}),
       radius,
       datasetId: fit.datasetId,
       modelIds: fit.modelIds,
@@ -230,16 +238,27 @@ export function fork(g, id, next, offset) {
 }
 
 export const dataDefaults = { count: 160, seed: 42 };
+export const sequenceDefaults = {epochs:80,population:24,generations:12};
+export function checkSequence(n) {
+  if(n.t===9 && ![0,1,2].includes(n.surrogate??0)) throw Error("请选择有效的遗传算法代理模型");
+  if (![7,5,8,9].includes(n.t) || n.builtin) throw Error("无效的序列节点");
+  const check = (x,min,max)=>Number.isInteger(x)&&x>=min&&x<=max;
+  if(n.t===5 && !check(n.epochs,1,300)) throw Error("训练轮数应为 1–300");
+  if(n.t===9 && (n.model!==0 || !check(n.population,4,100) || !check(n.generations,1,100)))
+    throw Error("种群应为 4–100，代数应为 1–100");
+  if(n.t===7 && n.seed>1000000000) throw Error("序列随机种子不能超过 1000000000");
+}
 export function checkData(n) {
   if (
     !Number.isInteger(n.count) ||
-    n.count < 50 ||
+    n.count < (n.seq ? 20 : 50) ||
     n.count > 2000 ||
     !Number.isInteger(n.seed) ||
     n.seed < 0 ||
     n.seed > 2147483647
   )
-    throw Error("请输入 50–2000 个样本，随机种子为 0–2147483647 的整数");
+    throw Error("请输入 "+(n.seq?20:50)+"–2000 个样本及有效的随机种子");
+  if(n.seq) checkSequence(n);
 }
 // Reuse only valid ML ancestors. Explicitly running a generator or trainer forces a fresh result.
 export function executionPlan(g, targets, outputs) {

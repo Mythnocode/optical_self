@@ -1,4 +1,17 @@
 import { writeCandidate, submitSearch, searchResult } from "./search.js";
+
+export function datasetProgress(stage, goal) {
+  const match = /^dataset\.optics:(\d+):(\d+):(\d+):(\d+)$/.exec(stage);
+  if (!match) return "";
+  const [, attempts, valid, elapsed, workers] = match.map(Number);
+  if (!attempts || valid > attempts || !elapsed || !workers) return "";
+  const rate = valid * 1000 / elapsed;
+  const remaining = Math.ceil((goal - valid) / rate);
+  const eta = valid >= goal ? "正在写入" : valid < 3 ? "估算中" :
+    "约剩 " + (remaining < 60 ? remaining + " 秒" : Math.ceil(remaining / 60) + " 分钟");
+  return workers + " 路并行 · 通过 " + valid + "/" + goal + " · 有效率 " +
+    (100 * valid / attempts).toFixed(1) + "% · " + rate.toFixed(1) + " 条/秒 · " + eta;
+}
 /* Backend client for the existing FastAPI job envelopes. Only use same-origin routes. */
 export async function api(route, body) {
   const response = await fetch("/api/v1/" + route, {
@@ -45,12 +58,18 @@ export function snapshot(sample, radius, candidate = {}) {
 }
 
 export async function submit(task, request) {
+  if (task.seq && task.kind === "training")
+    return api("canvas-bilstm/train", {dataset_id:task.datasetId, epochs:task.epochs, seed:task.seed});
+  if (task.seq && task.kind === "optimization")
+    return api("canvas-bilstm/ga", {dataset_id:task.datasetId,model_id:task.modelId,radius:task.radius,
+      seed:task.seed,span:task.span,population:task.population,generations:task.generations,surrogate:task.surrogate??0});
   if (["shap", "optimization"].includes(task.kind)) return submitSearch(api, task, request);
   if (task.kind === "dataset") {
     const prepared = await api("datasets/generation/prepare", {
       project: request.project,
       options: {
-        family: "tabular",
+        family: task.seq ? "sequence" : "tabular",
+        ...(task.seq ? {variable_paths:[0,2,4,6].flatMap(i=>["radius_mm","distance_to_next_mm"].map(k=>"surfaces["+i+"]."+k))} : {}),
         lens_count: 4,
         include_conic: false,
         dataset_name: "Canvas-" + (task.nodeId + 1) + "-" + request.request_id,
@@ -65,7 +84,7 @@ export async function submit(task, request) {
     });
     if (prepared.base_project?.surfaces?.[2]?.radius_mm !== task.radius)
       throw Error("数据集基准与当前系统不一致");
-    return api("dataset/jobs", prepared);
+    return api("canvas-dataset/jobs", prepared);
   }
   if (task.kind === "training") {
     if (!task.datasetId) {
@@ -96,7 +115,7 @@ export async function submit(task, request) {
     });
     return api("scan/jobs", prepared);
   }
-  return api("simulation/jobs", request);
+  return api(task.quantitative ? "canvas-bilstm/verify" : "simulation/jobs", request);
 }
 
 export async function result(task, request, status) {
@@ -161,12 +180,22 @@ export async function result(task, request, status) {
     return {
       datasetId: data.dataset_id,
       valid: data.valid_sample_count,
+      elapsedMs: data.metadata?.canvas_elapsed_ms,
+      workers: data.metadata?.batch_workers,
       failed: data.failed_sample_count,
       paths: data.design_variable_paths,
       split: [data.train_ids.length, data.validation_ids.length, data.test_ids.length],
     };
   }
   if (task.kind === "training") {
+    if (task.seq) {
+      const metrics = data.metrics?.coupling_efficiency;
+      if (data.dataset_id !== task.datasetId || !data.model_id || !Number.isFinite(metrics?.r2) ||
+          !Number.isFinite(metrics?.mae) || data.numeric_feature_names?.length !== 11)
+        throw Error("BiLSTM 模型、数据集或测试指标不匹配");
+      return {datasetId:task.datasetId,modelIds:[data.model_id],scores:[metrics.r2],metrics,splitCounts:data.split_counts,
+        comparison:data.comparison,allowed:data.allowed,epochsRun:data.epochs_run,bestEpoch:data.best_epoch};
+    }
     if (!data.dataset_id || (task.datasetId && data.dataset_id !== task.datasetId))
       throw Error("训练返回的数据集与上游不匹配");
     const models = [data.random_forest, data.xgboost];
@@ -190,6 +219,19 @@ export async function result(task, request, status) {
 
 // Inference is synchronous in FastAPI. Extract the same design variables used in the dataset.
 export async function predict(task, request) {
+  if (task.seq) {
+    const model_id=task.modelIds[0];
+    const d=await api("canvas-bilstm/predict",{model_id,dataset_id:task.datasetId,radius:task.radius});
+    const value=d.predictions?.coupling_efficiency;
+    if (d.model_id!==model_id || !Number.isFinite(value) || value<0 || value>1)
+      throw Error("BiLSTM 预测无效或超出物理范围，请检查训练样本与轮数");
+    if (d.comparison) {
+      const estimates=["BiLSTM","RF","XGBoost"].map(name=>({name,value:d.comparison[name]}));
+      if(estimates.some(e=>!Number.isFinite(e.value))) throw Error("三模型预测结果不完整");
+      return {estimates};
+    }
+    return {estimates:[{value}],attention:d.attention};
+  }
   if (!task.datasetId || !task.paths?.length || task.modelIds?.length !== 2) throw Error("缺少训练产物");
   const { features } = await api("models/project-features", {
     project: request.project,

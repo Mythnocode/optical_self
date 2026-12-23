@@ -14,3 +14,6 @@ if errorlevel 1 (
   exit /b 1
 )
 echo build OK: native\build\optical_native.dll
+g++ -std=c++17 -O3 -ffp-contract=off -fno-math-errno -shared -static-libgcc -static-libstdc++ ^
+  canvas_fields.cpp -o build\canvas_fields.dll
+if errorlevel 1 exit /b 1
