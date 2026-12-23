@@ -1,10 +1,12 @@
-**[下载 OML-Canva v1.1 免安装 EXE（Windows x64，约 313 MB）](https://github.com/Mythnocode/optical_self/releases/download/v1.1/OpticalCanvas-AI-CPP-x64.exe)** · [版本说明与 SHA-256 校验值](https://github.com/Mythnocode/optical_self/releases/tag/v1.1)
+**[下载 OML-Canva v1.2 免安装 EXE（Windows x64，约 313 MiB）](https://github.com/Mythnocode/optical_self/releases/download/v1.2/OpticalCanvas-AI-CPP-x64.exe)** · [版本说明与 SHA-256 校验值](https://github.com/Mythnocode/optical_self/releases/tag/v1.2)
 
 # OML-Canva 光学仿真无限画布
 
 OML-Canva 把光学系统、仿真、参数扫描和机器学习模型放在同一张画布上。连接节点就能建立实验流程，复制分支可以保留原方案，方便并排比较光路、点列图和耦合效率。
 
-**v1.1 新增 AI 实验助手。** 你可以用自然语言描述实验目标，让助手创建并连接节点、运行计算、读取结果，再根据结果继续操作。无需接入大模型也能使用原有的画布和本地指令。
+**v1.2 新增三模型对比和遗传算法优化。** 在「模型实验」中点击「＋ BiLSTM」，用相同的训练、验证和测试样本比较 BiLSTM、随机森林与 XGBoost。数据生成支持多核并行和 C++ 光场计算，画布实时显示有效率、生成速度及预计剩余时间。
+
+**AI 实验助手**支持逐步确认与自动执行。你可以用自然语言描述实验目标，让助手创建并连接节点、运行计算、读取结果，再根据结果继续操作。无需接入大模型也能使用原有的画布和本地指令。
 
 当前版本以 **780 nm 四透镜耦合系统**为模板。画布上可直接调整第二片透镜（L2）的前表面半径，范围为 3.5–5 mm。模型实验可以同时研究四片透镜的 8 个设计变量。当前版本暂不支持自由搭建任意镜组。
 
@@ -14,11 +16,11 @@ OML-Canva 把光学系统、仿真、参数扫描和机器学习模型放在同�
 2. 首次启动会解压运行环境。服务就绪后默认浏览器会自动打开画布。若未弹出，点击启动器里的「打开画布」，或访问 [本机画布](http://127.0.0.1:8017/canvas/)。
 3. 计算时可以最小化启动器。任务完成后，点击「停止并退出」关闭本地服务。只关浏览器标签页会保留后台服务。
 
-> v1.1 的 EXE 尚未进行数字签名。可在 [GitHub Release](https://github.com/Mythnocode/optical_self/releases/tag/v1.1) 查看文件校验值。只需下载 EXE，无需下载源码包。
+> v1.2 的 EXE 尚未进行数字签名。可在 [GitHub Release](https://github.com/Mythnocode/optical_self/releases/tag/v1.2) 查看文件校验值。只需下载 EXE，无需下载源码包。
 
 ## AI 实验助手
 
-从 [v1.0](https://github.com/Mythnocode/optical_self/releases/tag/v1.0) 升级时，请先在旧启动器中点击「停止并退出」，再启动新版。两个版本共用本机 8017 端口。
+从旧版升级时，请先在旧启动器中点击「停止并退出」，再启动新版。两个版本共用本机 8017 端口。
 
 1. 打开画布右下角「模型设置」，填写兼容 OpenAI Chat Completions 的 API 根地址、密钥和模型名称。可点击「获取模型」或手动填写模型 ID，再点「测试连接」并启用模型。
 2. 在输入框上方选择执行模式。启用模型后默认使用「AI · 逐步确认」。可随时切换模式或点击「停止」。
@@ -30,7 +32,7 @@ OML-Canva 把光学系统、仿真、参数扫描和机器学习模型放在同�
 | AI · 逐步确认 | 先查看计划、参数和新增节点，再逐项确认计算。拒绝会停止后续流程。 |
 | AI · 自动执行 | 助手直接执行实验步骤，读取实际结果并继续规划。切回逐步确认后，下一步会等待确认。 |
 
-当前 Windows 开发版可用「保存并启用」加密保存多组配置，刷新或重启后恢复上次选择。已发布的 v1.1 原版只在页面内存中保留密钥。使用 AI 时，所选服务会收到近期对话、当前光学系统参数和结果摘要，可能产生费用。详见[助手说明](frontend_canvas/README.md#ai-实验助手)。
+Windows 版可用「保存并启用」加密保存多组配置，刷新或重启后恢复上次选择。API 密钥由 Windows DPAPI 保护。使用 AI 时，所选服务会收到近期对话、当前光学系统参数和结果摘要，可能产生费用。详见[助手说明](frontend_canvas/README.md#ai-实验助手)。
 
 ## 第一次实验：比较两种 L2 半径
 
@@ -51,7 +53,11 @@ OML-Canva 把光学系统、仿真、参数扫描和机器学习模型放在同�
 | 验证优化候选 | 点击「＋ 验证分支」和「仿真验证」。优化器用模型筛选候选，再将候选参数交给光学引擎独立仿真。以仿真结果为准。 |
 | 整理与导出 | 按住空格拖动画布，按 Alt 暂停吸附。框选多个节点可以对齐、组合或合并导出 PNG。 |
 
-新画布已带有模型分支。如果当前系统还没有模型分支，在「模型实验」中点击「＋ 模型分支」。模型训练默认生成 160 条有效样本，首次尝试可先用 50 条跑通流程。更多参数和连接规则见[画布操作指南](frontend_canvas/README.md)。
+在「＋ BiLSTM」分支运行预测后，点击「遗传算法优化」，选择代理模型、种群大小、迭代代数和搜索范围。点击「仿真验证」独立复算候选。只有通过验证集质量检查的模型才能参与优化。旧版 BiLSTM 模型可继续预测，参与新优化前需重新训练。
+
+> 遗传优化和独立验证采用与训练标签一致的高精度采样。普通光路仿真的采样设置不同，请在相同设置下比较原设计与候选方案。
+
+新画布已带有模型分支。如果当前系统还没有模型分支，在「模型实验」中点击「＋ RF/XGB」或「＋ BiLSTM」。模型训练默认生成 160 条有效样本，首次尝试可先用 50 条跑通流程。更多参数和连接规则见[画布操作指南](frontend_canvas/README.md)。
 
 ## 数据保存与故障排查
 
@@ -77,4 +83,4 @@ py -3.12 -m venv .venv
 - 安装 Node.js 22 或更新版本后，运行 `npm test` 检查画布逻辑。日常运行画布无需 Node.js。
 - 在虚拟环境中安装 pytest 后，运行 `.\.venv\Scripts\python.exe -m pytest -q` 检查后端。
 - 执行 `python package_canvas.py` 生成普通源码包，添加 `--native` 可包含已导入的加速后端。两种源码包都需要另装 Python。
-- 生成 Windows 单文件 EXE 需要专用的 Python 3.12 x64 虚拟环境、`.canvas-runtime`、Visual Studio 的 VC143 x64 CRT 和 .NET Framework 编译器。运行 `.\.venv\Scripts\python.exe build_portable.py`，产物位于 `dist\OpticalCanvas-AI-CPP-x64.exe`。
+- 生成 Windows 单文件 EXE 需要专用的 Python 3.12 x64 虚拟环境、`.canvas-runtime`、Visual Studio 的 VC143 x64 CRT 和 .NET Framework 编译器。先在 `native` 目录用 MinGW-w64 运行 `build.bat` 编译光场 DLL，再回到根目录运行 `.\.venv\Scripts\python.exe build_portable.py`，产物位于 `dist\OpticalCanvas-AI-CPP-x64.exe`。
