@@ -48,6 +48,7 @@ def pack_runtime():
 def pack_app():
     with ZipFile(APP, 'w', ZIP_DEFLATED) as z:
         z.write(ROOT / 'run_canvas.py','run_canvas.py')
+        z.write(ROOT / 'canvas_local.py','canvas_local.py')
         z.write(ROOT / 'canvas_ai.py','canvas_ai.py')
         z.write(ROOT / 'canvas_profiles.py','canvas_profiles.py')
         z.write(ROOT / 'canvas_bilstm.py','canvas_bilstm.py')
@@ -56,6 +57,11 @@ def pack_app():
         for path in (ROOT / 'frontend_canvas').iterdir():
             if path.suffix in ('.css','.js','.html','.json','.txt') and not path.name.endswith('.test.js'):
                 z.write(path, path.relative_to(ROOT))
+        llama = ROOT / 'llama'
+        if llama.is_dir():
+            for path in llama.rglob('*'):
+                if path.is_file() and path.suffix.lower() != '.gguf':
+                    z.write(path, path.relative_to(ROOT))
         manifest = RUNTIME / 'manifest.json'
         z.write(manifest, manifest.relative_to(ROOT))
         for name, expected in json.loads(manifest.read_text('utf8'))['sha256'].items():

@@ -69,7 +69,7 @@
           <div id="searchForm">
             <div class="row">
               <select id="surrogate" aria-label="遗传算法代理模型" hidden>
-                <option value="0">BiLSTM</option><option value="1">RF</option><option value="2">XGBoost</option>
+                <option value="-1">自动 · 最高测试 R²</option><option value="0">BiLSTM</option><option value="1">RF</option><option value="2">XGBoost</option>
               </select>
               <select id="engineModel" aria-label="上游模型">
                 <option value="1">XGBoost</option>
@@ -147,6 +147,7 @@
           <button id="commands" title="快捷指令"><i>plus</i></button
           ><small><span id="connection">连接中</span></small>
           <div class="grow"></div>
+          <button id="webSearch" title="仅将输入框中的搜索词发给 Bing，搜索结果不执行画布操作">联网搜索</button>
           <button id="send" class="black" title="发送"><i>arrow-up</i></button>
         </div>
       </footer>
@@ -156,6 +157,19 @@
   <div id="toast" hidden></div>
   <dialog id="aiSettings">
     <div class="row"><strong class="grow">接入大模型</strong><button id="aiClose">关闭</button></div>
+    <div class="provider-switch" role="tablist" aria-label="模型来源">
+      <button type="button" id="cloudProvider" role="tab" aria-controls="cloudModelSettings">云端</button>
+      <button type="button" id="localProvider" role="tab" aria-controls="localModelSettings">本地</button>
+    </div>
+    <div id="localModelSettings">
+    <div class="row"><strong class="grow" id="localLabel">本地 llama.cpp 模型</strong>
+      <button id="localStart">启动并使用</button><button id="localStop">停止模型</button>
+    </div>
+    <p>选择本机 llama.cpp 程序和 GGUF 权重后启动推理。模型路径只保存在本机，下方可配置独立的 OpenAI 兼容 API。</p>
+    <label>llama-server 程序路径<div class="row"><input id="localServer" list="localServers" class="grow" placeholder="选择或填写 llama-server.exe 路径" autocomplete="off"><datalist id="localServers"></datalist><button id="localRefresh" type="button">扫描本地模型</button></div></label>
+    <label>GGUF 模型权重路径<input id="localModel" list="localModels" placeholder="选择或填写 .gguf 权重路径" autocomplete="off"><datalist id="localModels"></datalist></label>
+    </div>
+    <div id="cloudModelSettings">
     <p>支持 OpenAI 兼容服务。配置由当前 Windows 用户加密保存在本机。使用 AI 时会向所选服务发送对话、参数和结果摘要，可能产生费用。</p>
     <div class="row">
       <select id="aiProfiles" class="grow" aria-label="选择本地模型配置"></select>
@@ -165,6 +179,7 @@
     <label>API 根地址<input type="url" id="aiBase" placeholder="https://api.openai.com/v1" autocomplete="off"></label>
     <label>API Key<input id="aiKey" type="password" autocomplete="new-password" placeholder="本机免密服务可留空"></label>
     <label>模型名称<div class="row"><input class="grow" id="aiModel" list="aiModels" placeholder="可手动输入模型 ID"><datalist id="aiModels"></datalist><button id="aiList">获取模型</button></div></label>
+    </div>
     <div id="aiNotice" role="status"></div>
     <div class="row"><button id="aiClear">清除全部配置</button><div class="grow"></div><button id="aiTest">测试连接</button><button class="black" id="aiApply">保存并启用</button></div>
   </dialog>

@@ -83,3 +83,27 @@ def test_unreadable_file_is_never_overwritten(canvas, tmp_path):
     path.write_bytes(b"broken")
     assert client.post("/canvas-ai/profiles", json={"action": "save"}).status_code == 500
     assert path.read_bytes() == b"broken"
+
+
+def test_local_model_does_not_forward_cloud_credentials(canvas, monkeypatch):
+    from canvas_local import LocalModel
+    async def fake_start(self, action):
+        self.key = "local-test"
+    monkeypatch.setattr(LocalModel, "control", fake_start)
+    client, calls = canvas
+    data = dict(provider="gemma", key="cloud", base="https://example.org", messages=[], plan=True)
+    assert client.post("/canvas-ai/chat", json=data).status_code == 200
+    assert str(calls[0].url) == "http://127.0.0.1:18081/v1/chat/completions"
+    assert calls[0].headers["authorization"] == "Bearer local-test"
+    assert b"cloud" not in calls[0].content
+
+
+def test_search_isolation(canvas):
+    client, calls = canvas
+    for op in ("search", "local"):
+        assert client.post("/canvas-ai/" + op, json={}, headers={"Origin": "https://example.org"}).status_code == 403
+    assert client.post("/canvas-ai/search", json={"query": " "}).status_code == 400
+    client.post("/canvas-ai/search", json={"query": "optics", "key": "secret"})
+    assert calls[0].url.host == "cn.bing.com"
+    assert "authorization" not in calls[0].headers
+    assert "secret" not in str(calls[0].url)

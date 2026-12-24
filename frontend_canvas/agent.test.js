@@ -123,7 +123,49 @@ test("BiLSTM experiment shares training, isolates tabular data and invalidates s
   graph.e.push([rf.ids[0],train]);
   assert.throws(()=>validate(graph),/混接/);
 });
+
+test("generic optimize reuses the selected BiLSTM training branch", () => {
+  const state = setup(), outputs = new Map();
+  const experiment = prepare(state, {action:"bilstm_experiment",count:50,epochs:6,population:6,generations:3}, outputs);
+  const data = experiment.ids[0], train = experiment.ids[1];
+  const put = (id, extra) => outputs.set(id, {...input(experiment.graph,id,outputs), id:"job-"+id, ...extra});
+  put(data, {datasetId:"seq",valid:50,paths:["radius"]});
+  put(train, {modelIds:["bilstm-1"],paths:["radius"],comparison:{BiLSTM:{test:{r2:.9,mae:.1}},RF:{test:{r2:.8,mae:.2}},XGBoost:{test:{r2:.85,mae:.15}}},allowed:[true,true,true]});
+  const selected = {...state,...experiment,train};
+  const next = prepare(selected, {action:"optimize",span:1,budget:60}, outputs);
+  assert.equal(next.graph.n.filter(n=>n.t===7).length,1);
+  assert.equal(next.graph.n.filter(n=>n.t===5).length,1);
+  assert.equal(next.graph.n.find(n=>n.t===9).span,1);
+  assert.deepEqual(next.ids,[experiment.ids[3]]);
+});
 test("BiLSTM AI bounds are checked before editing",()=>{
   for(const args of [{count:19},{population:3},{generations:101},{epochs:301},{seed:-1},{surrogate:3}])
     assert.throws(()=>parseReply(JSON.stringify({steps:[{action:"bilstm_experiment",...args}]})),/范围/);
+});
+
+test("automatic GA excludes disqualified models and breaks R² ties on MAE", async () => {
+  const {chooseSurrogate} = await import("./flow.js");
+  const metric = (r2,mae) => ({test:{r2,mae}});
+  const fit = {allowed:[true,false,true],comparison:{
+    XGBoost:metric(.98,.02), RF:metric(.99,.01), BiLSTM:metric(.98,.04)
+  }};
+  assert.equal(chooseSurrogate({surrogate:-1}, fit),2);
+  assert.equal(chooseSurrogate({surrogate:0}, fit),0);
+  assert.equal(chooseSurrogate({surrogate:-1}, {...fit,allowed:[]}),-1);
+});
+
+test("clear_canvas removes experiment branches and keeps a clean optical system", () => {
+  const first = prepare(setup(), {action:"bilstm_experiment",count:50,epochs:6}, new Map());
+  const outputs = new Map([[first.selected,{id:"opt",signature:"stale"}]]);
+  const state = {...setup(),...first};
+  state.graph.context = "ctx";
+  const cleared = prepare(state, {action:"clear_canvas"}, outputs);
+  validate(cleared.graph);
+  assert.equal(cleared.graph.n.length,1);
+  assert.equal(cleared.graph.n[0].t,0);
+  assert.deepEqual(cleared.graph.e,[]);
+  assert.equal(cleared.ids.length,0);
+  assert.equal(outputs.size,0);
+  assert.equal(cleared.cleared,true);
+  assert.equal(parseReply('{"reply":"清除画布","steps":[{"action":"clear_canvas"}]}').steps[0].action,"clear_canvas");
 });

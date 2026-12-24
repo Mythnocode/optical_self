@@ -50,3 +50,7 @@ unity_experiments/**/Builds/
 
 # Local, separately supplied optical runtime
 /.canvas-runtime/
+
+# Bundled llama.cpp runtime and local model weights
+/llama/
+*.gguf

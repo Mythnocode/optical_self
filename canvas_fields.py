@@ -23,6 +23,29 @@ def library():
         return None
 
 
+def buffered_czt(base):
+    """Keep the original chirps, transform length and double precision."""
+    import numpy as np
+    from scipy.fft import fft, ifft
+
+    class BufferedCZT(base):
+        def __call__(self, x, *, axis=-1):
+            if (not isinstance(x, np.ndarray) or x.ndim != 2 or x.dtype != np.complex128
+                    or x.shape[axis] != self.n or not all(hasattr(self, key) for key in
+                    ("_nfft", "_Awk2", "_Fwk2", "_yidx", "_wk2"))):
+                return super().__call__(x, axis=axis)
+            data = x.swapaxes(axis, -1)
+            # Only the private padded buffer may be overwritten, never the input or cached plan.
+            buf = np.empty((data.shape[0], self._nfft), dtype=np.complex128)
+            np.multiply(data, self._Awk2, out=buf[:, :self.n])
+            buf[:, self.n:] = 0
+            spectrum = fft(buf, overwrite_x=True, workers=1)
+            spectrum *= self._Fwk2
+            result = ifft(spectrum, overwrite_x=True, workers=1)
+            return (result[:, self._yidx] * self._wk2).swapaxes(axis, -1)
+    return BufferedCZT
+
+
 @contextmanager
 def field_kernels():
     """Install only inside a dedicated job process. Restore after the pool joins."""
@@ -93,7 +116,12 @@ def field_kernels():
 
     wave._field_power, pupil._intensity_rmse, fiber.decompose_scalar_overlap = power, rmse, overlap
     pupil._complex_overlap = convergence_overlap
+    original_czt = wave.CZT
+    wave.clear_czt_plan_cache()
+    wave.CZT = buffered_czt(original_czt)
     try:
         yield True
     finally:
+        wave.CZT = original_czt
+        wave.clear_czt_plan_cache()
         wave._field_power, pupil._intensity_rmse, fiber.decompose_scalar_overlap, pupil._complex_overlap = originals

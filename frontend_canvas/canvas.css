@@ -312,7 +312,8 @@ aside > div:first-child {
   overflow-wrap: anywhere;
 }
 .user {
-  background: #efefef;
+  background: #2563eb;
+  color: #fff;
   border-radius: 17px;
   max-width: 86%;
   padding: 9px 15px;
@@ -967,3 +968,19 @@ article .graphic {
 #aiSettings #aiClear { padding-inline:2px; }
 #aiNotice { max-height:65px; overflow:auto; }
 #aiSettings { max-height:92vh; overflow:auto; }
+.provider-switch { display:flex; gap:0; padding:3px; margin:14px 0 18px; border:1px solid #d7dce5; border-radius:999px; background:#f1f3f7; }
+.provider-switch button { flex:1; border:0 !important; border-radius:999px !important; background:transparent; color:#586174; padding:8px 14px !important; transition:background .15s,color .15s,box-shadow .15s; }
+.provider-switch button.active { background:#fff; color:#172033; box-shadow:0 1px 5px #17203322; }
+#localModelSettings, #cloudModelSettings { min-width:0; }
+
+footer #webSearch {
+  width: auto;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+  background: #f4f4f5;
+}
+footer #webSearch:hover { background: #eaeaea; }
+#chat a { color: #1758ac; overflow-wrap: anywhere; }
+ #aiSettings #gemmaLabel { font-size: 14px; }

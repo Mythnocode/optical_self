@@ -55,3 +55,17 @@ def test_native_reductions_and_layout(order, monkeypatch):
         assert native
         np.testing.assert_allclose(evaluate(), before, rtol=1e-12, atol=1e-14)
     assert evaluate() == before
+
+
+@pytest.mark.parametrize("axis", [0, 1, -1])
+def test_buffered_czt_equivalence(axis):
+    from canvas_fields import buffered_czt
+    from scipy.signal import CZT
+    rng = np.random.default_rng(41)
+    x = rng.normal(size=(55, 96)) + 1j * rng.normal(size=(55, 96))
+    original = x.copy()
+    kwargs = dict(n=x.shape[axis], m=71, w=np.exp(-.013j))
+    expected = CZT(**kwargs)(x, axis=axis)
+    actual = buffered_czt(CZT)(**kwargs)(x, axis=axis)
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-13)
+    np.testing.assert_array_equal(x, original)

@@ -14,12 +14,23 @@ export function datasetProgress(stage, goal) {
 }
 /* Backend client for the existing FastAPI job envelopes. Only use same-origin routes. */
 export async function api(route, body) {
-  const response = await fetch("/api/v1/" + route, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(120000),
-  });
+  // Only replay reads. A lost POST response may already have created a job.
+  const retryRead = body === undefined && route.startsWith("jobs/");
+  let response;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      response = await fetch("/api/v1/" + route, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(120000),
+      });
+      if (!retryRead || ![502, 503, 504].includes(response.status) || attempt === 2) break;
+    } catch (e) {
+      if (!retryRead || attempt === 2) throw e;
+    }
+    await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+  }
   let result;
   try {
     result = await response.json();

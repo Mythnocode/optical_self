@@ -8,7 +8,7 @@ from import_canvas_runtime import PACKAGES, ROOT, RUNTIME, digest
 
 
 def build(native=False):
-    files = {ROOT / name for name in ("run_canvas.py", "canvas_ai.py", "canvas_profiles.py", "import_canvas_runtime.py", "README.md", "start_canvas.cmd")}
+    files = {ROOT / name for name in ("run_canvas.py", "canvas_ai.py", "canvas_local.py", "canvas_profiles.py", "import_canvas_runtime.py", "README.md", "start_canvas.cmd")}
     files.add(ROOT / "canvas_bilstm.py")
     files.update(ROOT / name for name in ("canvas_dataset.py", "canvas_fields.py", "canvas_models.py", "native/canvas_fields.cpp"))
     if (ROOT / "native/build/canvas_fields.dll").exists():
@@ -18,14 +18,16 @@ def build(native=False):
         if source.is_file():
             files.add(source)
             continue
-        if not source.is_dir():
-            raise FileNotFoundError(source)
         for path in source.rglob("*"):
             if path.is_file() and "__pycache__" not in path.parts and not path.name.endswith(".test.js"):
                 if path.suffix in {".py", ".js", ".css", ".html", ".json", ".yaml", ".csv",
                                    ".jsonl", ".glb", ".txt", ".md", ".db", ".npy", ".joblib",
-                                   ".cpp", ".bat"}:
+                                   ".cpp", ".bat", ".exe", ".dll"}:
                     files.add(path)
+    license_dir = ROOT / "llama"
+    if license_dir.is_dir():
+        for path in license_dir.glob("*LICENSE*.txt"):
+            files.add(path)
     if native:
         manifest = RUNTIME / "manifest.json"
         files.add(manifest)

@@ -1,4 +1,5 @@
 import {
+  chooseSurrogate, surrogateNames,
   checkSequence,
   sequenceDefaults,
   kinds,
@@ -17,8 +18,10 @@ import {
   input,
   read,
   fork,
+  qualifiedSurrogates,
 } from "./flow.js";
 import { label, settings, validateSettings } from "./search.js";
+import { auditExperiment, effectiveExperiment } from "./experiment.js";
 import { prepare, actions } from "./agent.js?v=plan2";
 import { setupAssistant } from "./assistant.js?v=1.1-profiles-plan2";
 import { shapPlot, searchPlot } from "./charts.js";
@@ -381,8 +384,10 @@ function syncSearch() {
           : "最大化耦合效率 · 搜索全部设计变量";
   if (!control) return;
   const fit = read(g, train.id, outputs);
-  if(seq && fit && !fit.allowed?.[opt?.surrogate??0])
+  if(seq && fit && !fit.allowed?.[chooseSurrogate(opt,fit)])
     $("searchHint").textContent="模型缺少合格的验证指标，优化已锁定。请重新训练或切换模型。";
+  if (seq && opt?.surrogate === -1 && chooseSurrogate(opt,fit) >= 0)
+    $("searchHint").textContent = "自动选用 " + surrogateNames[chooseSurrogate(opt,fit)] + " · 合格模型中测试 R² 最高";
   $("modelRef").textContent = fit?.modelIds?.[control.model] ?? "运行时自动训练";
   $("engineModel").value = control.model;
   $("engineModel").disabled = !!job;
@@ -397,7 +402,7 @@ function syncSearch() {
   $("explain").disabled = !!job || !shap;
   $("optimize").disabled = !!job || !opt;
   $("verify").disabled = !!job || !sim;
-  if(seq && fit && !fit.allowed?.[opt?.surrogate??0]) $("optimize").disabled=$("verify").disabled=true;
+  if(seq && fit && !fit.allowed?.[chooseSurrogate(opt,fit)]) $("optimize").disabled=$("verify").disabled=true;
   const checked = read(g, sim?.id, outputs);
   if (checked?.optimizationId) $("searchHint").textContent = verification(checked);
 }
@@ -433,7 +438,7 @@ $("newSearch").onclick = () => {
   }
   const explain = train.seq ? null : sim || (!opt && !shap) ? attach(10, train, 135) : shap;
   const best = !sim && opt ? opt : attach(9, explain ?? train, 500);
-  if(train.seq && best!==opt) Object.assign(best,{seq:true,model:0,population:sequenceDefaults.population,generations:sequenceDefaults.generations});
+  if(train.seq && best!==opt) Object.assign(best,{seq:true,model:0,surrogate:-1,population:sequenceDefaults.population,generations:sequenceDefaults.generations});
   const verify = attach(1, best, 865);
   attach(4, verify, 1230);
   attach(2, verify, 1230, 270);
@@ -2198,6 +2203,7 @@ async function run(
     return true;
   } catch (err) {
     progressText("执行停止");
+    if (resume?.aiRetry && err.retryable) throw err;
     msg(err.message + (job?.id ? " · " + job.id : ""));
     toast(err.message);
   } finally {
@@ -2208,6 +2214,7 @@ async function run(
 }
 async function execute(task, prefix) {
   const { kind, radius } = task;
+  if (task.seq && task.surrogate === -1) throw Error("没有通过验证且测试指标完整的代理模型，已停止优化。");
   const request = snapshot(sample, radius, task.candidate);
   // A failed rerun must not leave its previous output eligible for downstream reuse.
   outputs.delete(task.nodeId);
@@ -2270,10 +2277,11 @@ async function execute(task, prefix) {
     await new Promise((resolve) => setTimeout(resolve, 800));
   }
 
-  if (state.status !== "completed")
-    throw Error(
-      state.status === "cancelled" ? "任务已取消" : state.error?.message || String(state.error || "计算失败"),
-    );
+  if (state.status !== "completed") {
+    const error = Error(state.status === "cancelled" ? "任务已取消" : state.error?.message || String(state.error || "计算失败"));
+    error.retryable = state.status === "failed" && /timeout|temporar|worker.*(exit|crash)|超时|暂时不可用/i.test(error.message);
+    throw error;
+  }
   const d = { ...task, ...(await result(task, request, state)) };
 
   if (task.cancel) throw Error("任务已取消");
@@ -2416,8 +2424,24 @@ function ensureCanvas(stamp) {
 function aiContext() {
   const src = get(sourceId);
   if (!src) throw Error("请先添加或选择光学系统。");
+  const selectedTrain = ancestors(g, sel).findLast((n) => n.t === 5 && n.seq);
+  const selectedFit = selectedTrain && read(g, selectedTrain.id, outputs);
+  const selectedData = selectedTrain && parent(g, selectedTrain.id);
+  const selectedPrediction = selectedTrain && children(g, selectedTrain.id).find((n) => n.t === 8 && n.seq);
   return {
-    activeModel:mlNodes.data?.seq?"BiLSTM":"RF/XGB", system: tag(src), radius: src.r, selected: sel == null ? null : sel + 1,
+    activeModel: selectedTrain ? "BiLSTM" : mlNodes.data?.seq ? "BiLSTM" : "RF/XGB",
+    selectedBranch: selectedTrain ? {
+      data: selectedData ? name(selectedData) : null,
+      train: name(selectedTrain),
+      prediction: selectedPrediction ? name(selectedPrediction) : null,
+      datasetReady: !!(selectedData && read(g, selectedData.id, outputs)),
+      trainingReady: !!selectedFit,
+      modelIds: selectedFit?.modelIds || [],
+      allowedModels: qualifiedSurrogates(selectedFit),
+      qualificationNote: "仅 allowedModels 中的模型通过验证集准入，其他模型不得用于遗传优化",
+      comparison: selectedFit?.comparison || null,
+    } : null,
+    system: tag(src), radius: src.r, selected: sel == null ? null : sel + 1,
     nodes: subtree(g,src.id).filter(id => kinds[get(id).t]).map(id => {
       const n = get(id), d = read(g,id,outputs);
       const { lower,upper,points,count,seed,probe,model,top,span,budget } = n;
@@ -2432,12 +2456,12 @@ function stepText(n) {
     7: n.count+" 条样本，种子 "+n.seed,
     8: n.probe ? "预测 L2 "+n.probe+" mm" : "跟随系统半径",
     5:n.seq?n.epochs+" 轮":"",
-    9: n.seq?["BiLSTM","RF","XGBoost"][n.surrogate??0]+" · 种群 "+n.population+"，"+n.generations+" 代，±"+n.span+"%":"前 "+n.top+" 项，±"+n.span+"%，预算 "+n.budget,
+    9: n.seq?(n.surrogate===-1?"自动选模（测试 R²）":surrogateNames[n.surrogate??0])+" · 种群 "+n.population+"，"+n.generations+" 代，±"+n.span+"%":"前 "+n.top+" 项，±"+n.span+"%，预算 "+n.budget,
     10: n.model ? "XGBoost" : "随机森林",
   };
   return name(n) + (details[n.t] ? " · "+details[n.t] : "");
 }
-async function perform(step,approve,signal) {
+async function perform(step,approve,signal,contract) {
   const stamp = aiStamp();
   ensureCanvas(stamp);
   const search = ["shap","verify","optimize","experiment"].includes(step.action) &&
@@ -2447,9 +2471,11 @@ async function perform(step,approve,signal) {
     data:train ? parent(g,train.id)?.id : mlNodes.data?.id, train:train?.id,
     prediction:mlNodes.prediction?.id, shap:searchNodes.shap?.id, opt:searchNodes.opt?.id,
     bottom:Math.max(...g.n.map(n=>n.y+box(n).h))};
-  const plan = prepare(state,step,outputs);
+  const expected = contract && step.action === "bilstm_experiment"
+    ? effectiveExperiment(step, get(sourceId).r) : null;
+  const plan = prepare(state,expected || step,outputs);
   const find = id => plan.graph.n.find(n => n.id === id);
-  const title = tag(get(sourceId))+" · "+actions[step.action]+" · L2 "+find(sourceId).r+" mm";
+  const title = plan.cleared ? actions[step.action] : tag(get(sourceId))+" · "+actions[step.action]+" · L2 "+find(sourceId).r+" mm";
   const sequence = plan.ids.map(id=>stepText(find(id)));
   const changes = plan.graph.n.length - g.n.length;
   await approve(title + (changes ? " · 新增 "+changes+" 个节点" : "") +
@@ -2463,7 +2489,19 @@ async function perform(step,approve,signal) {
     g = plan.graph;
     uid = plan.uid;
   }
+  if (plan.cleared) {
+    mlId = searchId = scanId = null;
+    mlNodes = searchNodes = {};
+    records.clear();
+    outputs.clear();
+  }
   sel = plan.selected;
+  if (plan.cleared) {
+    render();
+    fit(false);
+    persist();
+    return "已清除画布上的实验节点和计算结果，保留基础光学系统。可使用撤销恢复。";
+  }
   canvas();
   render();
   if (changes) fit();
@@ -2477,7 +2515,21 @@ async function perform(step,approve,signal) {
     const branch = JSON.stringify([g,sourceId,scanId,mlId,searchId,sel]);
     aiRunning = true;
     try {
-      const ok = await run([], {ids:[id], signatures:[fingerprint(id)], index:0, current:null});
+      const signature = fingerprint(id);
+      let ok;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          ok = await run([], {ids:[id], signatures:[signature], index:0, current:null, aiRetry:attempt === 0});
+          break;
+        } catch (error) {
+          if (!error.retryable || attempt) throw error;
+          signal.throwIfAborted();
+          ensureCanvas(before);
+          await approve("重试当前节点 · " + stepText(get(id)) + " · " + error.message);
+          signal.throwIfAborted();
+          ensureCanvas(before);
+        }
+      }
       signal.throwIfAborted();
       const d = read(g,id,outputs);
       if (!ok || !d) throw Error("任务未完成，已停止后续步骤。");
@@ -2485,6 +2537,11 @@ async function perform(step,approve,signal) {
         throw Error("实验过程中画布已更改。");
       results.push(stepText(get(id))+" "+summary(d)+(d.eff == null ? "" : " 耦合效率="+d.eff));
     } finally { aiRunning = false; }
+  }
+  if (expected) {
+    const audit = auditExperiment(g, plan, outputs, expected);
+    msg(audit);
+    results.push(audit);
   }
   const report = results.join("\n") || tag(get(sourceId))+" · 已完成，L2 "+get(sourceId).r+" mm";
   if (!results.length) msg(report);
@@ -2506,6 +2563,10 @@ function send(s) {
   $("promptBox").value = "";
   msg(s, true);
   canvas();
+  const query = s.match(/^(?:联网搜索|\/搜索)[：:\s]*(.*)$/s);
+  if (query) return assistant.search(query[1]);
+  const clearRequested = /^(?:请|帮我)?(?:清除|清空|清理)(?:一下|干净)?(?:整个)?画布(?:上的节点和结果)?[。！!]?$/.test(s);
+  if (clearRequested) return assistant.clearCanvas();
   if (assistant.enabled()) return assistant.ask(s);
   let match = s.match(/(?:半径|改为|设为|调整到)[^0-9-]*(-?\d+(?:\.\d+)?)/);
   if (match) {

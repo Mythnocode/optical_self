@@ -141,3 +141,12 @@ test("inference extracts project features at the probe radius and uses only upst
   );
   assert.equal(out.estimates[0].domain, false);
 });
+
+test("transient job reads recover without replaying submissions", async t => {
+  let calls = 0;
+  t.mock.method(globalThis,"fetch",async () => ++calls === 2 ?
+    Response.json({data:{status:"completed"}}) : new Response("busy",{status:503}));
+  assert.equal((await api("jobs/a")).status,"completed");
+  await assert.rejects(api("jobs/a/cancel",{}),/503/);
+  assert.equal(calls,3);
+});

@@ -1,4 +1,16 @@
 import { validateSettings } from "./search.js";
+export const surrogateNames = ["BiLSTM", "RF", "XGBoost"];
+export function qualifiedSurrogates(fit) {
+  const names = fit?.seq ? surrogateNames : ["RF", "XGBoost"];
+  return names.filter((_,i) => fit?.allowed?.[i]).map(name => name + " 模型");
+}
+export function chooseSurrogate(n, fit) {
+  if (n?.surrogate !== -1) return n?.surrogate ?? 0;
+  const metrics = surrogateNames.map(name => fit?.comparison?.[name]?.test);
+  return [0, 1, 2].filter(i => fit?.allowed?.[i] && Number.isFinite(metrics[i]?.r2)
+    && Number.isFinite(metrics[i]?.mae))
+    .sort((a,b) => metrics[b].r2 - metrics[a].r2 || metrics[a].mae - metrics[b].mae)[0] ?? -1;
+}
 export const kinds = {
   1: "simulation",
   3: "scan",
@@ -156,7 +168,7 @@ function taskInput(g, id, outputs) {
       modelId = fit.modelIds[model];
     if (!modelId || (shap && shap.modelId !== modelId)) return null;
     const paths = shap ? shap.ranks.slice(0, n.top).map((r) => r.path) : fit.paths;
-    const params = n.seq ? {seq:true,population:n.population,generations:n.generations,span:n.span,seed:fit.seed,surrogate:n.surrogate??0}
+    const params = n.seq ? {seq:true,population:n.population,generations:n.generations,span:n.span,seed:fit.seed,surrogate:chooseSurrogate(n,fit)}
       : n.t === 9 ? { budget: n.budget, span: n.span, top: n.top } : {};
     return {
       kind: kinds[n.t],
@@ -240,7 +252,7 @@ export function fork(g, id, next, offset) {
 export const dataDefaults = { count: 160, seed: 42 };
 export const sequenceDefaults = {epochs:80,population:24,generations:12};
 export function checkSequence(n) {
-  if(n.t===9 && ![0,1,2].includes(n.surrogate??0)) throw Error("请选择有效的遗传算法代理模型");
+  if(n.t===9 && ![-1,0,1,2].includes(n.surrogate??0)) throw Error("请选择有效的遗传算法代理模型");
   if (![7,5,8,9].includes(n.t) || n.builtin) throw Error("无效的序列节点");
   const check = (x,min,max)=>Number.isInteger(x)&&x>=min&&x<=max;
   if(n.t===5 && !check(n.epochs,1,300)) throw Error("训练轮数应为 1–300");

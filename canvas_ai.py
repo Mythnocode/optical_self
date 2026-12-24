@@ -3,7 +3,32 @@ import json
 from urllib.parse import urlsplit
 
 import httpx
+import canvas_local as local
 from fastapi import HTTPException, Request
+
+
+def plan_schema():
+    # Fixed schema: never forward a caller-supplied grammar to llama.cpp.
+    seq = "count seed epochs"
+    ga = seq + " population generations span surrogate"
+    search = "model top budget span"
+    fields = dict(bilstm_dataset="count seed", bilstm_train=seq, bilstm_predict=seq+" probe",
+                  bilstm_ga=ga, bilstm_verify=ga, bilstm_experiment=ga+" probe",
+                  fork="", radius="radius", simulate="", scan="lower upper points",
+                  peak="lower upper points", dataset="count seed", train="", predict="probe",
+                  shap="model", optimize=search, verify=search,
+                  experiment="count seed "+search, arrange="", clear_canvas="",
+                  ga_optimize=ga)
+    variants = []
+    for action, keys in fields.items():
+        props = {"action": {"const": action}}
+        for key in keys.split():
+            props[key] = {"type": "number" if key in {"radius","probe","span","lower","upper"} else "integer"}
+        variants.append(dict(type="object", properties=props, additionalProperties=False,
+                             required=["action", "radius"] if action == "radius" else ["action"]))
+    return dict(type="object", additionalProperties=False, required=["reply", "steps"],
+                properties=dict(reply={"type": "string"},
+                                steps=dict(type="array", items={"anyOf": variants})))
 
 
 def endpoint(url):
@@ -24,6 +49,7 @@ def endpoint(url):
 def install(app, port, *, profile_path=None):
     from canvas_profiles import Profiles
     profiles = Profiles(profile_path)
+    llama = local.LocalModel()
 
     @app.post("/canvas-ai/{operation}", include_in_schema=False)
     async def ask(operation: str, request: Request):
@@ -32,27 +58,42 @@ def install(app, port, *, profile_path=None):
                 or request.headers.get("origin") != f"http://{host}"
                 or request.headers.get("content-type", "").split(";")[0] != "application/json"):
             raise HTTPException(403, "仅允许本机画布调用")
-        if operation not in {"models", "chat", "profiles"}:
+        if operation not in {"models", "chat", "profiles", "local", "search"}:
             raise HTTPException(404)
         try:
             payload = await request.json()
             if operation == "profiles":
                 return profiles.update(payload, endpoint)
-            url = endpoint(payload["base"].strip())
-            key = profiles.key(payload, url)
+            if operation == "local":
+                return await llama.control(payload["action"], server=payload.get("server"),
+                                           model=payload.get("model"), directory=payload.get("directory"))
+            if operation == "search":
+                return await local.search(payload["query"])
+            local_model = payload.get("provider") in {"local", "gemma"}
+            if local_model:
+                if not llama.process or llama.process.poll() is not None:
+                    await llama.control("start")
+                url, key = local.BASE, llama.key
+            else:
+                url = endpoint(payload["base"].strip())
+                key = profiles.key(payload, url)
             headers = {"Authorization": "Bearer " + key} if key else {}
             body = None
             if operation == "chat":
-                model = payload["model"].strip()
+                model = (llama.model_id or "optical-local") if local_model else payload["model"].strip()
                 messages = payload["messages"]
                 if (not model or len(model) > 200 or not isinstance(messages, list)
                         or len(json.dumps(messages, ensure_ascii=False)) > 60000):
                     raise ValueError()
                 body = {"model": model, "messages": messages, "stream": False}
+                if local_model:
+                    body.update(temperature=0, max_tokens=900)
+                    if payload.get("plan"):
+                        body["response_format"] = {"type": "json_object", "schema": plan_schema()}
         except (KeyError, TypeError, ValueError, AttributeError):
             raise HTTPException(400, "请检查模型、密钥及消息长度") from None
         try:
-            async with httpx.AsyncClient(timeout=100, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=100, trust_env=not local_model, follow_redirects=False) as client:
                 if body is None:
                     response = await client.get(url + "/models", headers=headers)
                 else:
